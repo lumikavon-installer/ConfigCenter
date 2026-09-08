@@ -38,7 +38,7 @@ async fn create_commits_identical_bytes_revision_and_receipt_then_reopens() {
 async fn concurrent_duplicate_creates_leave_one_complete_object() {
     let service = ConfigService::open(&dataset()).await.unwrap();
     let space = service.list_workspaces().await.unwrap().remove(0);
-    let a=request(&space.id,"same","{}"), b=request(&space.id,"same","[]");
+    let a=request(&space.id,"same","{}"); let b=request(&space.id,"same","[]");
     let (a,b)=tokio::join!(service.create_config(a),service.create_config(b));
     assert_eq!(usize::from(a.is_ok())+usize::from(b.is_ok()),1);
     assert_eq!(a.err().or(b.err()).unwrap().code,"NAME_CONFLICT");

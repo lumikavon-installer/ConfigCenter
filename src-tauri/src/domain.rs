@@ -49,4 +49,4 @@ pub fn new_id() -> Result<String, SafeError> {
     let mut bytes=[0_u8;16]; getrandom::fill(&mut bytes).map_err(|_|SafeError::unsupported())?;
     Ok(bytes.iter().map(|b|format!("{b:02x}")).collect())
 }
-pub fn content_hash(body: &str) -> String { format!("{:x}",Sha256::digest(body.as_bytes())) }
+pub fn content_hash(body: &str) -> String { Sha256::digest(body.as_bytes()).iter().map(|b|format!("{b:02x}")).collect() }

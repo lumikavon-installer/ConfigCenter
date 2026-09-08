@@ -26,7 +26,8 @@ const report={timestamp:new Date().toISOString(),node:process.version,npmRequire
 await mkdir('artifacts/phase-01',{recursive:true});
 try {
   const manifest=JSON.parse(await readFile('package.json','utf8'));
-  for(const [name,version] of Object.entries({...manifest.dependencies,...manifest.devDependencies})) {
+  npmSources.dompurify='cure53/DOMPurify';
+  for(const [name,version] of Object.entries({...manifest.dependencies,...manifest.devDependencies,...manifest.overrides})) {
     const meta=JSON.parse(await fetchBytes(`https://registry.npmjs.org/${name}/${version}`));
     const repo=typeof meta.repository==='string'?meta.repository:meta.repository?.url;
     if(!repo?.toLowerCase().includes(npmSources[name].toLowerCase())) throw new Error(`SOURCE_MISMATCH: ${name}`);
