@@ -1,0 +1,438 @@
+{
+  "verify_command_path_probe": {
+    "status": "not_applicable",
+    "commands": [
+      {
+        "command": "powershell -NoProfile -File scripts/verify-native.ps1 -Scenario tracer -NoBuild",
+        "status": "not_applicable",
+        "severity": "none",
+        "reason": null,
+        "form": null,
+        "rawTarget": null,
+        "target": null,
+        "manifest": null,
+        "script": null,
+        "sentinel": false,
+        "base": "D:\\Desktop\\ConfigCenter",
+        "plan": "01-01-PLAN.md",
+        "task": "Task 1: Create, save and read one JSON object through the real Windows application"
+      },
+      {
+        "command": "cargo test --manifest-path src-tauri/Cargo.toml --locked --test persistence",
+        "status": "not_applicable",
+        "severity": "none",
+        "reason": null,
+        "form": null,
+        "rawTarget": null,
+        "target": null,
+        "manifest": null,
+        "script": null,
+        "sentinel": false,
+        "base": "D:\\Desktop\\ConfigCenter",
+        "plan": "01-01-PLAN.md",
+        "task": "Task 2: Make offline validation, accessible selection and safe error recovery usable"
+      },
+      {
+        "command": "powershell -NoProfile -File scripts/verify-native.ps1 -Scenario editor -NoBuild",
+        "status": "not_applicable",
+        "severity": "none",
+        "reason": null,
+        "form": null,
+        "rawTarget": null,
+        "target": null,
+        "manifest": null,
+        "script": null,
+        "sentinel": false,
+        "base": "D:\\Desktop\\ConfigCenter",
+        "plan": "01-01-PLAN.md",
+        "task": "Task 2: Make offline validation, accessible selection and safe error recovery usable"
+      },
+      {
+        "command": "cargo test --manifest-path src-tauri/Cargo.toml --locked --test revision_conflict",
+        "status": "not_applicable",
+        "severity": "none",
+        "reason": null,
+        "form": null,
+        "rawTarget": null,
+        "target": null,
+        "manifest": null,
+        "script": null,
+        "sentinel": false,
+        "base": "D:\\Desktop\\ConfigCenter",
+        "plan": "01-02-PLAN.md",
+        "task": "Task 1: Commit updates and reject a competing client's stale revision end to end"
+      },
+      {
+        "command": "powershell -NoProfile -File scripts/verify-native.ps1 -Scenario conflict -NoBuild",
+        "status": "not_applicable",
+        "severity": "none",
+        "reason": null,
+        "form": null,
+        "rawTarget": null,
+        "target": null,
+        "manifest": null,
+        "script": null,
+        "sentinel": false,
+        "base": "D:\\Desktop\\ConfigCenter",
+        "plan": "01-02-PLAN.md",
+        "task": "Task 1: Commit updates and reject a competing client's stale revision end to end"
+      },
+      {
+        "command": "node --test src/editor/save-state.test.mjs",
+        "status": "not_applicable",
+        "severity": "none",
+        "reason": null,
+        "form": null,
+        "rawTarget": null,
+        "target": null,
+        "manifest": null,
+        "script": null,
+        "sentinel": false,
+        "base": "D:\\Desktop\\ConfigCenter",
+        "plan": "01-02-PLAN.md",
+        "task": "Task 2: Keep drafts and reconcile unknown commit outcomes"
+      },
+      {
+        "command": "powershell -NoProfile -File scripts/verify-native.ps1 -Scenario outcomes -NoBuild",
+        "status": "not_applicable",
+        "severity": "none",
+        "reason": null,
+        "form": null,
+        "rawTarget": null,
+        "target": null,
+        "manifest": null,
+        "script": null,
+        "sentinel": false,
+        "base": "D:\\Desktop\\ConfigCenter",
+        "plan": "01-02-PLAN.md",
+        "task": "Task 2: Keep drafts and reconcile unknown commit outcomes"
+      },
+      {
+        "command": "cargo test --manifest-path src-tauri/Cargo.toml --locked --features native-test --test crash_atomicity",
+        "status": "not_applicable",
+        "severity": "none",
+        "reason": null,
+        "form": null,
+        "rawTarget": null,
+        "target": null,
+        "manifest": null,
+        "script": null,
+        "sentinel": false,
+        "base": "D:\\Desktop\\ConfigCenter",
+        "plan": "01-02-PLAN.md",
+        "task": "Task 3: Prove committed JSON survives transactional failures and hard exits"
+      },
+      {
+        "command": "powershell -NoProfile -File scripts/verify-native.ps1 -Scenario secrets -NoBuild",
+        "status": "not_applicable",
+        "severity": "none",
+        "reason": null,
+        "form": null,
+        "rawTarget": null,
+        "target": null,
+        "manifest": null,
+        "script": null,
+        "sentinel": false,
+        "base": "D:\\Desktop\\ConfigCenter",
+        "plan": "01-03-PLAN.md",
+        "task": "Task 1: Save one newly declared secret through the independent native window"
+      },
+      {
+        "command": "cargo test --manifest-path src-tauri/Cargo.toml --locked --test windows_vault -- --ignored --test-threads=1",
+        "status": "not_applicable",
+        "severity": "none",
+        "reason": null,
+        "form": null,
+        "rawTarget": null,
+        "target": null,
+        "manifest": null,
+        "script": null,
+        "sentinel": false,
+        "base": "D:\\Desktop\\ConfigCenter",
+        "plan": "01-03-PLAN.md",
+        "task": "Task 1: Save one newly declared secret through the independent native window"
+      },
+      {
+        "command": "cargo test --manifest-path src-tauri/Cargo.toml --locked --test secret_boundary",
+        "status": "not_applicable",
+        "severity": "none",
+        "reason": null,
+        "form": null,
+        "rawTarget": null,
+        "target": null,
+        "manifest": null,
+        "script": null,
+        "sentinel": false,
+        "base": "D:\\Desktop\\ConfigCenter",
+        "plan": "01-03-PLAN.md",
+        "task": "Task 2: Enforce all declared fields, history boundaries and request lifecycle"
+      },
+      {
+        "command": "powershell -NoProfile -File scripts/verify-native.ps1 -Scenario secret-states -NoBuild",
+        "status": "not_applicable",
+        "severity": "none",
+        "reason": null,
+        "form": null,
+        "rawTarget": null,
+        "target": null,
+        "manifest": null,
+        "script": null,
+        "sentinel": false,
+        "base": "D:\\Desktop\\ConfigCenter",
+        "plan": "01-03-PLAN.md",
+        "task": "Task 2: Enforce all declared fields, history boundaries and request lifecycle"
+      },
+      {
+        "command": "cargo test --manifest-path src-tauri/Cargo.toml --locked --test crypto_fail_closed",
+        "status": "not_applicable",
+        "severity": "none",
+        "reason": null,
+        "form": null,
+        "rawTarget": null,
+        "target": null,
+        "manifest": null,
+        "script": null,
+        "sentinel": false,
+        "base": "D:\\Desktop\\ConfigCenter",
+        "plan": "01-03-PLAN.md",
+        "task": "Task 3: Make every vault, authentication and interrupted secret failure close safely"
+      },
+      {
+        "command": "cargo test --manifest-path src-tauri/Cargo.toml --locked --features native-test --test crash_atomicity",
+        "status": "not_applicable",
+        "severity": "none",
+        "reason": null,
+        "form": null,
+        "rawTarget": null,
+        "target": null,
+        "manifest": null,
+        "script": null,
+        "sentinel": false,
+        "base": "D:\\Desktop\\ConfigCenter",
+        "plan": "01-03-PLAN.md",
+        "task": "Task 3: Make every vault, authentication and interrupted secret failure close safely"
+      },
+      {
+        "command": "cargo test --manifest-path src-tauri/Cargo.toml --locked --test security_inventory",
+        "status": "not_applicable",
+        "severity": "none",
+        "reason": null,
+        "form": null,
+        "rawTarget": null,
+        "target": null,
+        "manifest": null,
+        "script": null,
+        "sentinel": false,
+        "base": "D:\\Desktop\\ConfigCenter",
+        "plan": "01-04-PLAN.md",
+        "task": "Task 1: Prove the complete native save/reopen path with unauthorized-window counterexamples"
+      },
+      {
+        "command": "powershell -NoProfile -File scripts/verify-native.ps1 -Scenario isolation -NoBuild",
+        "status": "not_applicable",
+        "severity": "none",
+        "reason": null,
+        "form": null,
+        "rawTarget": null,
+        "target": null,
+        "manifest": null,
+        "script": null,
+        "sentinel": false,
+        "base": "D:\\Desktop\\ConfigCenter",
+        "plan": "01-04-PLAN.md",
+        "task": "Task 1: Prove the complete native save/reopen path with unauthorized-window counterexamples"
+      },
+      {
+        "command": "node scripts/verify-evidence.mjs --automated-only artifacts/phase-01",
+        "status": "not_applicable",
+        "severity": "none",
+        "reason": null,
+        "form": null,
+        "rawTarget": null,
+        "target": null,
+        "manifest": null,
+        "script": null,
+        "sentinel": false,
+        "base": "D:\\Desktop\\ConfigCenter",
+        "plan": "01-04-PLAN.md",
+        "task": "Task 2: Assemble exact coverage and current-output secret evidence"
+      },
+      {
+        "command": "node scripts/verify-evidence.mjs --final artifacts/phase-01",
+        "status": "not_applicable",
+        "severity": "none",
+        "reason": null,
+        "form": null,
+        "rawTarget": null,
+        "target": null,
+        "manifest": null,
+        "script": null,
+        "sentinel": false,
+        "base": "D:\\Desktop\\ConfigCenter",
+        "plan": "01-04-PLAN.md",
+        "task": "Task 3: Confirm real offline Windows behavior and different-user vault scope"
+      }
+    ],
+    "counts": {
+      "blocker": 0,
+      "warning": 0,
+      "total": 18
+    },
+    "readError": null
+  },
+  "failing_direction_probe": {
+    "status": "ok",
+    "commands": [
+      {
+        "command": "powershell -NoProfile -File scripts/verify-native.ps1 -Scenario tracer -NoBuild",
+        "statement": "non-zero exit, missing native-test executable/report, zero UI save actions, no second process, or ID/body/revision/PRAGMA mismatch",
+        "status": "ok",
+        "severity": "none",
+        "plan": "01-01-PLAN.md",
+        "task": "Task 1: Create, save and read one JSON object through the real Windows application"
+      },
+      {
+        "command": "cargo test --manifest-path src-tauri/Cargo.toml --locked --test persistence",
+        "statement": "non-zero exit or 0 tests executed",
+        "status": "ok",
+        "severity": "none",
+        "plan": "01-01-PLAN.md",
+        "task": "Task 2: Make offline validation, accessible selection and safe error recovery usable"
+      },
+      {
+        "command": "powershell -NoProfile -File scripts/verify-native.ps1 -Scenario editor -NoBuild",
+        "statement": "non-zero exit or any expected UI state/keyboard assertion absent",
+        "status": "ok",
+        "severity": "none",
+        "plan": "01-01-PLAN.md",
+        "task": "Task 2: Make offline validation, accessible selection and safe error recovery usable"
+      },
+      {
+        "command": "cargo test --manifest-path src-tauri/Cargo.toml --locked --test revision_conflict",
+        "statement": "non-zero exit or 0 tests executed",
+        "status": "ok",
+        "severity": "none",
+        "plan": "01-02-PLAN.md",
+        "task": "Task 1: Commit updates and reject a competing client's stale revision end to end"
+      },
+      {
+        "command": "powershell -NoProfile -File scripts/verify-native.ps1 -Scenario conflict -NoBuild",
+        "statement": "non-zero exit, fewer than two real callers, or losing draft/base changed",
+        "status": "ok",
+        "severity": "none",
+        "plan": "01-02-PLAN.md",
+        "task": "Task 1: Commit updates and reject a competing client's stale revision end to end"
+      },
+      {
+        "command": "node --test src/editor/save-state.test.mjs",
+        "statement": "non-zero exit or 0 tests executed",
+        "status": "ok",
+        "severity": "none",
+        "plan": "01-02-PLAN.md",
+        "task": "Task 2: Keep drafts and reconcile unknown commit outcomes"
+      },
+      {
+        "command": "powershell -NoProfile -File scripts/verify-native.ps1 -Scenario outcomes -NoBuild",
+        "statement": "non-zero exit, missing before/after-commit response-loss cases, or draft discarded without confirmation",
+        "status": "ok",
+        "severity": "none",
+        "plan": "01-02-PLAN.md",
+        "task": "Task 2: Keep drafts and reconcile unknown commit outcomes"
+      },
+      {
+        "command": "cargo test --manifest-path src-tauri/Cargo.toml --locked --features native-test --test crash_atomicity",
+        "statement": "non-zero exit, 0 tests executed, missing fault-point coverage, timeout or mixed old/new business tuple",
+        "status": "ok",
+        "severity": "none",
+        "plan": "01-02-PLAN.md",
+        "task": "Task 3: Prove committed JSON survives transactional failures and hard exits"
+      },
+      {
+        "command": "powershell -NoProfile -File scripts/verify-native.ps1 -Scenario secrets -NoBuild",
+        "statement": "non-zero exit, no independent native WebView, missing native vault/restart proof, or canary found in any ordinary surface",
+        "status": "ok",
+        "severity": "none",
+        "plan": "01-03-PLAN.md",
+        "task": "Task 1: Save one newly declared secret through the independent native window"
+      },
+      {
+        "command": "cargo test --manifest-path src-tauri/Cargo.toml --locked --test windows_vault -- --ignored --test-threads=1",
+        "statement": "non-zero exit, 0 tests executed, native readback mismatch or owned credential cleanup failure",
+        "status": "ok",
+        "severity": "none",
+        "plan": "01-03-PLAN.md",
+        "task": "Task 1: Save one newly declared secret through the independent native window"
+      },
+      {
+        "command": "cargo test --manifest-path src-tauri/Cargo.toml --locked --test secret_boundary",
+        "statement": "non-zero exit, 0 tests executed, missing array/history/lifecycle cases or canary leak",
+        "status": "ok",
+        "severity": "none",
+        "plan": "01-03-PLAN.md",
+        "task": "Task 2: Enforce all declared fields, history boundaries and request lifecycle"
+      },
+      {
+        "command": "powershell -NoProfile -File scripts/verify-native.ps1 -Scenario secret-states -NoBuild",
+        "statement": "non-zero exit or any zero/one/many, error, cancel, overflow or focus state omitted",
+        "status": "ok",
+        "severity": "none",
+        "plan": "01-03-PLAN.md",
+        "task": "Task 2: Enforce all declared fields, history boundaries and request lifecycle"
+      },
+      {
+        "command": "cargo test --manifest-path src-tauri/Cargo.toml --locked --test crypto_fail_closed",
+        "statement": "non-zero exit, 0 tests executed or missing required fault category",
+        "status": "ok",
+        "severity": "none",
+        "plan": "01-03-PLAN.md",
+        "task": "Task 3: Make every vault, authentication and interrupted secret failure close safely"
+      },
+      {
+        "command": "cargo test --manifest-path src-tauri/Cargo.toml --locked --features native-test --test crash_atomicity",
+        "statement": "non-zero exit, 0 tests executed, missing secret fault points or mixed business snapshot",
+        "status": "ok",
+        "severity": "none",
+        "plan": "01-03-PLAN.md",
+        "task": "Task 3: Make every vault, authentication and interrupted secret failure close safely"
+      },
+      {
+        "command": "cargo test --manifest-path src-tauri/Cargo.toml --locked --test security_inventory",
+        "statement": "non-zero exit, 0 tests executed or registered command/grant inventory mismatch",
+        "status": "ok",
+        "severity": "none",
+        "plan": "01-04-PLAN.md",
+        "task": "Task 1: Prove the complete native save/reopen path with unauthorized-window counterexamples"
+      },
+      {
+        "command": "powershell -NoProfile -File scripts/verify-native.ps1 -Scenario isolation -NoBuild",
+        "statement": "non-zero exit, zero allowed/denied native cases, missing command/caller pair or unauthorized mutation",
+        "status": "ok",
+        "severity": "none",
+        "plan": "01-04-PLAN.md",
+        "task": "Task 1: Prove the complete native save/reopen path with unauthorized-window counterexamples"
+      },
+      {
+        "command": "node scripts/verify-evidence.mjs --automated-only artifacts/phase-01",
+        "statement": "non-zero exit, zero automated scenarios, any missing EDGE/UIC mapping, failed required automated row or native origin falsely assigned to synthetic data",
+        "status": "ok",
+        "severity": "none",
+        "plan": "01-04-PLAN.md",
+        "task": "Task 2: Assemble exact coverage and current-output secret evidence"
+      },
+      {
+        "command": "node scripts/verify-evidence.mjs --final artifacts/phase-01",
+        "statement": "non-zero exit, missing real native/manual evidence, any failed/not-run required observation or build mismatch",
+        "status": "ok",
+        "severity": "none",
+        "plan": "01-04-PLAN.md",
+        "task": "Task 3: Confirm real offline Windows behavior and different-user vault scope"
+      }
+    ],
+    "counts": {
+      "blocker": 0,
+      "warning": 0,
+      "total": 18
+    },
+    "readError": null
+  }
+}

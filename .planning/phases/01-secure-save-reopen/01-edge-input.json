@@ -1,0 +1,62 @@
+[
+  {
+    "id": "CORE-01",
+    "text": "User creates a uniquely named JSON config in a workspace and reads the same object and content after application restart.",
+    "shapes": [
+      "text",
+      "stateful",
+      "io"
+    ]
+  },
+  {
+    "id": "CORE-02",
+    "text": "A save atomically commits content, immutable revision, parent revision, content hash and redacted audit; crash or failure leaves entirely old or entirely new state.",
+    "shapes": [
+      "stateful",
+      "io"
+    ]
+  },
+  {
+    "id": "CORE-03",
+    "text": "Concurrent clients submitting the same expected revision cannot overwrite each other; the transaction rejects stale revision and shows a conflict.",
+    "shapes": [
+      "stateful",
+      "io"
+    ]
+  },
+  {
+    "id": "CORE-04",
+    "text": "User edits JSON offline in real Tauri WebView2 Monaco with precise error locations and saving; unauthorized webviews cannot invoke privileged commands.",
+    "shapes": [
+      "text",
+      "stateful",
+      "io"
+    ]
+  },
+  {
+    "id": "SAFE-01",
+    "text": "Before first persistence user declares a secret and enters it in a separate trusted desktop dialog; editor and immutable history contain only SecretRef, historical plaintext promotion is rejected.",
+    "shapes": [
+      "text",
+      "stateful",
+      "io"
+    ]
+  },
+  {
+    "id": "SAFE-02",
+    "text": "Windows per-user OS vault protects a random root key; workspace DEK is wrapped in SQLite; secret AEAD uses random nonce and context-bound AAD.",
+    "shapes": [
+      "text",
+      "stateful",
+      "io"
+    ]
+  },
+  {
+    "id": "SAFE-03",
+    "text": "Locked unavailable denied cancelled vault access or ciphertext authentication failure returns a clear error with no plaintext fallback or partial plaintext.",
+    "shapes": [
+      "stateful",
+      "io"
+    ]
+  }
+]

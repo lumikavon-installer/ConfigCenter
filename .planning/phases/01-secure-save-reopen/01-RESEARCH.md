@@ -351,9 +351,9 @@ tx.commit().await?;
 
 ## Open Questions
 
-- 工具链安装/组合构建与 SUS 核验在实际执行前闭合；当前规划可继续，未假称 native 可运行。[ASSUMED: A3]
-- 官方 API 已核验但真实 vault 分支可诱发性、WebView2 CSP worker 例外、跨用户测试账号尚未验收；将不能自动化的证据放阶段末真实操作检查，而非静默跳过。[VERIFIED: 本次仅做只读探测]
-- UI 实现以并行生成的 UI-SPEC 为准；预算/命名策略由 planner 固定并保留修改余地。[ASSUMED: A2]
+- **RESOLVED（规划决定，执行证据待取得）— 工具链/依赖：** 01-01-PLAN.md 固定 Node/npm、Rust MSVC 与直接依赖版本，自动核验官方来源、完整性、脚本和组合兼容性，再生成锁文件并执行实际构建；01-03 对新增 crypto/windows 依赖复用同一预检。SUS 是包龄启发式，不是恶意证据，不为此单独增加审批循环。每次 native 验证核对源码/配置/锁文件/构建 flags/二进制指纹。A3“组合可用”仍须执行阶段构建和真机证明，本段不宣称已安装或通过。
+- **RESOLVED（验证路径已确定，原生结果未通过）— vault/CSP/跨用户：** 01-03-PLAN.md 与 SKELETON.md 固定 Windows Credentials 后端、dataset/root-version single-flight、有效孤立 root 复用及实际加密 key 域的持久 nonce 预留；native 成功路径与注入错误分支分开记录。01-04-PLAN.md 要求 default-build WebView2 离线 worker/CSP、实际独立窗口权限和跨 Windows 用户拒绝的具体证据；缺少交互会话或未能诱发的原生错误保持 not-run，不把 mock/构建当验收。已核验官方 API 的研究证据保留，执行结果仍待取得。
+- **RESOLVED（设计/裁量已冻结，非公开发布合同）— UI 与策略：** 使用已批准的 01-UI-SPEC.md 和 37 项 UI 覆盖，计划 must_haves 已逐项映射；SKELETON.md 固定名称比较、UTF-8/JSON 保真和资源预算。CORE-02 优先于此前相同正文 no-op 建议：每次接受保存产生新修订，UI 可抑制未变更动作；SAFE-01 优先于仅对象字段建议：支持 canonical JSON Pointer 的对象和数组字段。01-02 固定带持久成功凭据的只读结果查询，缺失凭据/重启丢失内存记录保持 unknown。这些是可审阅的规划选择，尚非实现成功或 Windows/应用 ID 的用户确认发布承诺。
 
 ## Sources
 
@@ -368,4 +368,3 @@ LOW：A1–A3 工程建议/未测组合；没有以训练记忆声明已验证�
 **Confidence breakdown:** stack MEDIUM（发布与范围已查，未编译）；architecture MEDIUM（约束明确、native 实验待做）；pitfalls MEDIUM（官方机制+项目边界，故障矩阵待运行）。
 **Research date:** 2026-09-07；依赖动态信息建议执行前复核，架构结论 30 天内或约束变更时复核。
 **Writing:** 远程 Write 无设备；按 AGENTS 使用 apply_patch，仅所属 RESEARCH.md；无提交。
-

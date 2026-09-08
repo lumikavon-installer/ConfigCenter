@@ -1,0 +1,255 @@
+{
+  "items": [
+    {
+      "requirement_id": "CORE-01",
+      "category": "empty",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "EDGE-01 CORE-01 empty: first launch creates one local workspace and no configuration; blank/whitespace name or empty/whitespace body is rejected; {}, [], null and valid scalar JSON create and reopen unchanged.",
+      "reason": null,
+      "probe": "What is the result for empty, single-element, or null input?",
+      "id": "EDGE-01",
+      "plan": "01-01"
+    },
+    {
+      "requirement_id": "CORE-01",
+      "category": "encoding",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "EDGE-02 CORE-01 encoding: trim Unicode whitespace from names, require 1–128 Unicode scalars without control characters, compare exact case-sensitive unnormalized strings per workspace; preserve body UTF-8 bytes/line endings and hash those bytes; emoji/CJK and composed/decomposed names round-trip distinctly.",
+      "reason": null,
+      "probe": "Whose definition of length/equality applies — bytes, code points, grapheme clusters, or normalized form?",
+      "id": "EDGE-02",
+      "plan": "01-01"
+    },
+    {
+      "requirement_id": "CORE-01",
+      "category": "idempotency",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "EDGE-03 CORE-01 idempotency: duplicate create in one workspace fails NAME_CONFLICT without a second object; the same name in another workspace is allowed; pending UI sends once; any separately accepted save creates a new immutable revision.",
+      "reason": null,
+      "probe": "What happens if this runs twice on the same input?",
+      "id": "EDGE-03",
+      "plan": "01-01"
+    },
+    {
+      "requirement_id": "CORE-01",
+      "category": "concurrency",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "EDGE-04 CORE-01 concurrency: concurrent duplicate creates yield exactly one object and one complete initial revision/audit; interrupted create leaves zero object or its complete committed state; reopen uses the same dataset.",
+      "reason": null,
+      "probe": "If interrupted or run in parallel, what is guaranteed?",
+      "id": "EDGE-04",
+      "plan": "01-01"
+    },
+    {
+      "requirement_id": "CORE-02",
+      "category": "idempotency",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "EDGE-05 CORE-02 idempotency: every accepted save, including identical body with current expected revision, appends exactly one immutable revision and success audit with correct parent; stale replay conflicts before comparison; unchanged UI suppresses issuing a save.",
+      "reason": null,
+      "probe": "What happens if this runs twice on the same input?",
+      "id": "EDGE-05",
+      "plan": "01-02"
+    },
+    {
+      "requirement_id": "CORE-02",
+      "category": "concurrency",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "EDGE-06 CORE-02 concurrency: fault after each SQL mutation and kill before/after commit yields all-old or all-new body/revision/parent/hash/audit/bindings; no success before commit; cancelled transaction is rolled back before connection reuse.",
+      "reason": null,
+      "probe": "If interrupted or run in parallel, what is guaranteed?",
+      "id": "EDGE-06",
+      "plan": "01-02"
+    },
+    {
+      "requirement_id": "CORE-03",
+      "category": "idempotency",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "EDGE-07 CORE-03 idempotency: resubmitting a stale expected revision always conflicts, even if bytes match; unknown response is reconciled by reading committed revision/hash, never blind write retry.",
+      "reason": null,
+      "probe": "What happens if this runs twice on the same input?",
+      "id": "EDGE-07",
+      "plan": "01-02"
+    },
+    {
+      "requirement_id": "CORE-03",
+      "category": "concurrency",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "EDGE-08 CORE-03 concurrency: two callers using the same base revision produce exactly one success and one conflict; failed caller retains draft and old base; no unconditional overwrite path exists.",
+      "reason": null,
+      "probe": "If interrupted or run in parallel, what is guaranteed?",
+      "id": "EDGE-08",
+      "plan": "01-02"
+    },
+    {
+      "requirement_id": "CORE-04",
+      "category": "empty",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "EDGE-09 CORE-04 empty: new editor begins with {}; empty or whitespace JSON is invalid while null, empty arrays/objects and scalar roots are valid; missing name/space/body prevents save in UI and Rust.",
+      "reason": null,
+      "probe": "What is the result for empty, single-element, or null input?",
+      "id": "EDGE-09",
+      "plan": "01-01"
+    },
+    {
+      "requirement_id": "CORE-04",
+      "category": "encoding",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "EDGE-10 CORE-04 encoding: reject BOM, duplicate keys and unpaired surrogate; accept valid Unicode and JSON number grammar without lossy numeric reserialization; UTF-8 body <=1048576 bytes and depth <=64 are enforced before expensive work; test boundary and boundary+1.",
+      "reason": null,
+      "probe": "Whose definition of length/equality applies — bytes, code points, grapheme clusters, or normalized form?",
+      "id": "EDGE-10",
+      "plan": "01-01"
+    },
+    {
+      "requirement_id": "CORE-04",
+      "category": "idempotency",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "EDGE-11 CORE-04 idempotency: one Ctrl+S gesture triggers at most one commit; no-change/loading/invalid/inflight gestures trigger none; remount removes owned Monaco models/listeners and reuses local worker wiring.",
+      "reason": null,
+      "probe": "What happens if this runs twice on the same input?",
+      "id": "EDGE-11",
+      "plan": "01-01"
+    },
+    {
+      "requirement_id": "CORE-04",
+      "category": "concurrency",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "EDGE-12 CORE-04 concurrency: save freezes the submitted snapshot and prevents edit/switch/duplicate actions until result; delayed worker results are revision-tagged and cannot replace diagnostics for newer text; unauthorised WebViews cannot invoke save or secret commands.",
+      "reason": null,
+      "probe": "If interrupted or run in parallel, what is guaranteed?",
+      "id": "EDGE-12",
+      "plan": "01-01"
+    },
+    {
+      "requirement_id": "SAFE-01",
+      "category": "empty",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "EDGE-13 SAFE-01 empty: no declarations use ordinary save; one/many declarations require every nonempty secret input before atomic save; missing value or cancel persists no partial object, binding or revision.",
+      "reason": null,
+      "probe": "What is the result for empty, single-element, or null input?",
+      "id": "EDGE-13",
+      "plan": "01-03"
+    },
+    {
+      "requirement_id": "SAFE-01",
+      "category": "encoding",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "EDGE-14 SAFE-01 encoding: canonical RFC6901 pointers escape tilde/slash and support object fields and array elements; bind exact unnormalized Unicode keys and stable target snapshot; ambiguous, duplicate, ancestor-overlapping or moved targets reject; all retained history is checked including deleted old paths and ancestor subtrees.",
+      "reason": null,
+      "probe": "Whose definition of length/equality applies — bytes, code points, grapheme clusters, or normalized form?",
+      "id": "EDGE-14",
+      "plan": "01-03"
+    },
+    {
+      "requirement_id": "SAFE-01",
+      "category": "idempotency",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "EDGE-15 SAFE-01 idempotency: trusted request handle is single-use; repeated submit/cancel cannot create extra ciphertext or revisions; historical plaintext promotion remains denied after retries, field deletion or restart.",
+      "reason": null,
+      "probe": "What happens if this runs twice on the same input?",
+      "id": "EDGE-15",
+      "plan": "01-03"
+    },
+    {
+      "requirement_id": "SAFE-01",
+      "category": "concurrency",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "EDGE-16 SAFE-01 concurrency: prepared request binds runtime caller/window, dataset/workspace/config/fields/base revision/generation/epoch and five-minute expiry; stale/closed/cancelled/expired requests fail before business commit and zeroize retained inputs.",
+      "reason": null,
+      "probe": "If interrupted or run in parallel, what is guaranteed?",
+      "id": "EDGE-16",
+      "plan": "01-03"
+    },
+    {
+      "requirement_id": "SAFE-02",
+      "category": "empty",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "EDGE-17 SAFE-02 empty: under dataset/root-version single-flight, reuse any valid native root including an orphan; create/read back a 32-byte root only on explicit NOT_FOUND and no referencing keysets; malformed existing root or missing root with keysets fails closed; zero declarations do not initialize vault.",
+      "reason": null,
+      "probe": "What is the result for empty, single-element, or null input?",
+      "id": "EDGE-17",
+      "plan": "01-03"
+    },
+    {
+      "requirement_id": "SAFE-02",
+      "category": "encoding",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "EDGE-18 SAFE-02 encoding: AES-256-GCM uses 32-byte keys, 12-byte random nonce, 16-byte tag; typed ordered UTF-8 JSON-array AAD binds purpose/app/schema/dataset/workspace/config/canonical field/keyset/generation; field lengths count UTF-8 bytes, no implicit normalization.",
+      "reason": null,
+      "probe": "Whose definition of length/equality applies — bytes, code points, grapheme clusters, or normalized form?",
+      "id": "EDGE-18",
+      "plan": "01-03"
+    },
+    {
+      "requirement_id": "SAFE-02",
+      "category": "idempotency",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "EDGE-19 SAFE-02 idempotency: restart reuses the same native root and wrapped DEK; every encryption first durably reserves a random nonce in actual-key/purpose domain: root identity/version across keysets for wraps, DEK identity across fields for field encryption; cancel/crash never releases reservations; collision retries are bounded to three.",
+      "reason": null,
+      "probe": "What happens if this runs twice on the same input?",
+      "id": "EDGE-19",
+      "plan": "01-03"
+    },
+    {
+      "requirement_id": "SAFE-02",
+      "category": "concurrency",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "EDGE-20 SAFE-02 concurrency: one dataset owner and root-target single-flight read/reuse valid orphan roots without overwrite; paused concurrent first-secret requests produce committed keysets that all authenticate after restart; same-workspace initialization has one authoritative keyset; root write/readback precedes business commit; another OS user cannot retrieve the root.",
+      "reason": null,
+      "probe": "If interrupted or run in parallel, what is guaranteed?",
+      "id": "EDGE-20",
+      "plan": "01-03"
+    },
+    {
+      "requirement_id": "SAFE-03",
+      "category": "idempotency",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "EDGE-21 SAFE-03 idempotency: repeated locked/unavailable/denied/cancelled/wrong-key/auth failures return typed redacted errors, preserve prior business state, and demand fresh secret input; no plaintext fallback or partial decryption output.",
+      "reason": null,
+      "probe": "What happens if this runs twice on the same input?",
+      "id": "EDGE-21",
+      "plan": "01-03"
+    },
+    {
+      "requirement_id": "SAFE-03",
+      "category": "concurrency",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "EDGE-22 SAFE-03 concurrency: cancellation/expiry/epoch change during crypto or queued commit is rechecked inside transaction; authenticate all requested material before any business mutation; each error/crash leaves all-old or all-new state with no canary in ordinary outputs.",
+      "reason": null,
+      "probe": "If interrupted or run in parallel, what is guaranteed?",
+      "id": "EDGE-22",
+      "plan": "01-03"
+    }
+  ],
+  "coverage": {
+    "applicable": 22,
+    "resolved": 22,
+    "unresolved": 0,
+    "byVerification": {
+      "explicit": 22,
+      "backstop": 0
+    }
+  }
+}
