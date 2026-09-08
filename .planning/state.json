@@ -1,0 +1,48 @@
+{
+  "contract": "1.0.0",
+  "flavor": "core",
+  "milestone": "v1.0",
+  "phases": [
+    {
+      "number": "1",
+      "name": "安全保存与重启读取",
+      "status": "pending"
+    },
+    {
+      "number": "2",
+      "name": "日常配置库与编辑历史",
+      "status": "pending"
+    },
+    {
+      "number": "3",
+      "name": "可恢复的数据与密钥迁移",
+      "status": "pending"
+    },
+    {
+      "number": "4",
+      "name": "Windows 桌面常驻与健康状态",
+      "status": "pending"
+    },
+    {
+      "number": "5",
+      "name": "受控本地 REST",
+      "status": "pending"
+    },
+    {
+      "number": "6",
+      "name": "MCP stdio 与项目 Skill",
+      "status": "pending"
+    },
+    {
+      "number": "7",
+      "name": "Windows 可安装交付",
+      "status": "pending"
+    }
+  ],
+  "next": {
+    "command": "/gsd:progress --next",
+    "label": "Advance to the next step",
+    "reason": "Phase 1 of 7 · executing"
+  },
+  "updated_at": "2026-09-08T04:51:38.676Z"
+}
