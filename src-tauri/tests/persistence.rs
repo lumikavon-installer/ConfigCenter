@@ -3,6 +3,28 @@ use configcenter::{application::ConfigService, domain::{SaveRequest, new_id, con
 fn dataset() -> std::path::PathBuf {
     std::env::temp_dir().join(format!("configcenter-test-{}", new_id().unwrap())).join("store.sqlite")
 }
+
+#[tokio::test]
+async fn json_and_unicode_boundaries_preserve_bytes_without_partial_objects() {
+    let service=ConfigService::open(&dataset()).await.unwrap();
+    let space=service.list_workspaces().await.unwrap().remove(0);
+    let valid=["{}","[]","null","true","false","42","-1.2e+30","\"汉字🦀\""," \r\n [1,null] \t"];
+    for (i,body) in valid.iter().enumerate(){let saved=service.create_config(request(&space.id,&format!("root-{i}"),body)).await.unwrap();assert_eq!(&saved.body,body);}
+    let invalid=[""," \r\n", "\u{feff}{}", r#"{"a":1,"a":2}"#,r#""\uD800""#,r#""\uDC00""#,"01","NaN","{\"x\":}"];
+    let count=service.list_configs(&space.id).await.unwrap().len();
+    for body in invalid {assert!(service.create_config(request(&space.id,"invalid",body)).await.is_err());}
+    assert_eq!(service.list_configs(&space.id).await.unwrap().len(),count);
+    for name in ["Case","case","é","e\u{301}",&"🦀".repeat(128)] {let saved=service.create_config(request(&space.id,name,"{}")).await.unwrap();assert_eq!(saved.name,name);}
+    assert_eq!(service.create_config(request(&space.id,"\u{2003} 中文 \u{2003}","{}")).await.unwrap().name,"中文");
+    for name in ["", " \u{2003}", "bad\u{0}name", &"🦀".repeat(129)] {assert_eq!(service.create_config(request(&space.id,name,"{}")).await.unwrap_err().code,"INVALID_NAME");}
+    let boundary=format!("\"{}\"","a".repeat(1_048_574));
+    assert_eq!(service.create_config(request(&space.id,"byte-limit",&boundary)).await.unwrap().body.len(),1_048_576);
+    assert_eq!(service.create_config(request(&space.id,"byte-over",&(boundary+" "))).await.unwrap_err().code,"JSON_LIMIT");
+    let depth64=format!("{}0{}","[".repeat(64),"]".repeat(64));
+    service.create_config(request(&space.id,"depth64",&depth64)).await.unwrap();
+    assert_eq!(service.create_config(request(&space.id,"depth65",&format!("[{depth64}]"))).await.unwrap_err().code,"JSON_LIMIT");
+    service.close().await;
+}
 fn request(workspace_id: &str, name: &str, body: &str) -> SaveRequest {
     SaveRequest { workspace_id: workspace_id.into(), config_id: new_id().unwrap(), name: name.into(), format: "json".into(), body: body.into(), expected_revision: None, correlation_id: new_id().unwrap() }
 }
