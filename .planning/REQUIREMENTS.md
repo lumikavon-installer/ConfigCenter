@@ -126,11 +126,63 @@ v1 对应 docs P0；所有需求尚待实现和验证。Windows/单用户/格式
 
 ## Traceability
 
-由路线图生成器为每个 v1 REQ-ID 填入恰好一个阶段；初始均 Pending。
+全部 53 条 v1 需求各归属恰好一个阶段，53/53 已映射，0 遗漏、0 重复；初始均 Pending。跨阶段约束从首个相关能力起持续执行，只有完整验收通过后标记 Complete。
 
 | Requirement | Phase | Status |
 |---|---|---|
+| CORE-01 | Phase 1 | Pending |
+| CORE-02 | Phase 1 | Pending |
+| CORE-03 | Phase 1 | Pending |
+| CORE-04 | Phase 1 | Pending |
+| DESK-01 | Phase 4 | Pending |
+| DESK-02 | Phase 4 | Pending |
+| DESK-03 | Phase 4 | Pending |
+| DESK-04 | Phase 4 | Pending |
+| EDIT-01 | Phase 2 | Pending |
+| EDIT-02 | Phase 2 | Pending |
+| EDIT-03 | Phase 3 | Pending |
+| EDIT-04 | Phase 2 | Pending |
+| EDIT-05 | Phase 2 | Pending |
+| LIB-01 | Phase 2 | Pending |
+| LIB-02 | Phase 2 | Pending |
+| LIB-03 | Phase 2 | Pending |
+| LIB-04 | Phase 2 | Pending |
+| LIB-05 | Phase 2 | Pending |
+| MCP-01 | Phase 6 | Pending |
+| MCP-02 | Phase 6 | Pending |
+| MCP-03 | Phase 6 | Pending |
+| MCP-04 | Phase 6 | Pending |
+| MCP-05 | Phase 6 | Pending |
+| MCP-06 | Phase 6 | Pending |
+| PORT-01 | Phase 3 | Pending |
+| PORT-02 | Phase 3 | Pending |
+| PORT-03 | Phase 3 | Pending |
+| PORT-04 | Phase 3 | Pending |
+| PORT-05 | Phase 3 | Pending |
+| PORT-06 | Phase 3 | Pending |
+| PORT-07 | Phase 3 | Pending |
+| PORT-08 | Phase 3 | Pending |
+| QUAL-01 | Phase 7 | Pending |
+| QUAL-02 | Phase 7 | Pending |
+| QUAL-03 | Phase 7 | Pending |
+| QUAL-04 | Phase 7 | Pending |
+| QUAL-05 | Phase 7 | Pending |
+| QUAL-06 | Phase 7 | Pending |
+| REST-01 | Phase 5 | Pending |
+| REST-02 | Phase 5 | Pending |
+| REST-03 | Phase 5 | Pending |
+| REST-04 | Phase 5 | Pending |
+| REST-05 | Phase 5 | Pending |
+| REST-06 | Phase 5 | Pending |
+| REST-07 | Phase 5 | Pending |
+| REST-08 | Phase 5 | Pending |
+| SAFE-01 | Phase 1 | Pending |
+| SAFE-02 | Phase 1 | Pending |
+| SAFE-03 | Phase 1 | Pending |
+| SAFE-04 | Phase 2 | Pending |
+| SAFE-05 | Phase 2 | Pending |
+| SAFE-06 | Phase 3 | Pending |
+| SAFE-07 | Phase 7 | Pending |
 
 ---
 *Last updated: 2026-09-07 after source-based requirements extraction*
-
