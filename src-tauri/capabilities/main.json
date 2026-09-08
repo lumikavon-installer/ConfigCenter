@@ -1,0 +1,7 @@
+{
+  "identifier": "main",
+  "description": "Only ordinary local configuration use cases for the owned main WebView.",
+  "windows": ["main"],
+  "webviews": ["main"],
+  "permissions": ["allow-list-workspaces", "allow-list-configs", "allow-read-config", "allow-create-config", "allow-update-config", "allow-exit-app"]
+}

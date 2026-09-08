@@ -1,0 +1,2 @@
+# Command allow/deny permissions are generated from build.rs AppManifest.
+# No generic window, filesystem, SQL, shell or evaluation grants.
