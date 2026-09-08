@@ -1,0 +1,52 @@
+[
+  {
+    "id": "UI-01",
+    "text": "Workspace navigation, responsive menus, configuration list and object selection with initial read loading and failures.",
+    "elements": [
+      "nav",
+      "list-collection",
+      "interactive-control"
+    ]
+  },
+  {
+    "id": "UI-02",
+    "text": "New JSON configuration name and workspace form, Monaco editor, secret declaration metadata and save toolbar.",
+    "elements": [
+      "form",
+      "interactive-control"
+    ]
+  },
+  {
+    "id": "UI-03",
+    "text": "Independent trusted native window with declared secret field list, masked inputs and atomic configuration-plus-secret save.",
+    "elements": [
+      "form",
+      "list-collection",
+      "interactive-control"
+    ]
+  },
+  {
+    "id": "UI-04",
+    "text": "JSON diagnostics list with line column location and keyboard navigation to errors.",
+    "elements": [
+      "list-collection",
+      "interactive-control"
+    ]
+  },
+  {
+    "id": "UI-05",
+    "text": "Conflict panel, unsaved-draft confirmation dialog and safe reload or exit actions.",
+    "elements": [
+      "form",
+      "interactive-control",
+      "static-content"
+    ]
+  },
+  {
+    "id": "UI-06",
+    "text": "Configuration title, revision metadata, status messages, secret reference state and long error text.",
+    "elements": [
+      "static-content"
+    ]
+  }
+]

@@ -1,0 +1,346 @@
+{
+  "items": [
+    {
+      "requirement_id": "UI-01",
+      "category": "empty",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "配置列表为空显示“还没有配置”和“新建 JSON 配置”；未选择对象显示选择提示。",
+      "reason": null,
+      "probe": "What is shown when there is no data — zero items, an unfilled form, or absent media?"
+    },
+    {
+      "requirement_id": "UI-01",
+      "category": "loading",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "空间/列表读取期间显示“正在读取配置…”，禁止针对尚未加载对象保存。",
+      "reason": null,
+      "probe": "What is shown while data or content is still loading (skeleton, spinner, progressive reveal)?"
+    },
+    {
+      "requirement_id": "UI-01",
+      "category": "error",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "读取失败显示“无法读取配置。请重试；此操作不会修改已保存内容。”及“重新读取配置”，保留当前草稿。",
+      "reason": null,
+      "probe": "What is shown when the load or submit fails (message, retry affordance, partial fallback)?"
+    },
+    {
+      "requirement_id": "UI-01",
+      "category": "populated",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "列表显示真实名称、JSON 标记、选中状态，选择后读取该对象正文与修订。",
+      "reason": null,
+      "probe": "What does the normal populated (happy-path) state look like at a typical volume of content?"
+    },
+    {
+      "requirement_id": "UI-01",
+      "category": "partial",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "对象数据未完整加载前禁用保存；缺可选时间显示“—”。",
+      "reason": null,
+      "probe": "What is shown for partial or incomplete data — some fields or rows present, others missing?"
+    },
+    {
+      "requirement_id": "UI-01",
+      "category": "overflow",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "列表独立纵滚，960px 以下折叠为可关闭列表面板，640px 以下导航转顶部菜单；页面不横滚。",
+      "reason": null,
+      "probe": "What happens when content exceeds its container — scroll, clip, wrap, or truncate?"
+    },
+    {
+      "requirement_id": "UI-01",
+      "category": "zero-one-many",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "零项显示空态，一项沿用列表结构，多项滚动且选中项保持可见，计数为“{count} 项”。",
+      "reason": null,
+      "probe": "How does the layout read at zero, one, and many items (singular vs plural copy, spacing)?"
+    },
+    {
+      "requirement_id": "UI-01",
+      "category": "long-text",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "长名称单行省略但可用键盘查看全文；导航文字换行或重排，不缩小44px热区。",
+      "reason": null,
+      "probe": "What happens with unusually long text — truncation, wrapping, ellipsis, or reflow?"
+    },
+    {
+      "requirement_id": "UI-02",
+      "category": "empty",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "新建正文默认 {}；空白名称或无效/空 JSON 阻止提交并给出字段或行列诊断。",
+      "reason": null,
+      "probe": "What is shown when there is no data — zero items, an unfilled form, or absent media?"
+    },
+    {
+      "requirement_id": "UI-02",
+      "category": "loading",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "保存期间冻结提交快照、禁用编辑/选择/重复保存/声明，文字为“正在保存…”且 aria-busy。",
+      "reason": null,
+      "probe": "What is shown while data or content is still loading (skeleton, spinner, progressive reveal)?"
+    },
+    {
+      "requirement_id": "UI-02",
+      "category": "error",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "重名、无效 JSON、DB busy、磁盘失败保持草稿，错误用文案表对应行；未知结果先“查询保存结果”，不直接重试写入。",
+      "reason": null,
+      "probe": "What is shown when the load or submit fails (message, retry affordance, partial fallback)?"
+    },
+    {
+      "requirement_id": "UI-02",
+      "category": "partial",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "缺名称、空间或有效正文不能提交；未录完声明的秘密不能普通保存。",
+      "reason": null,
+      "probe": "What is shown for partial or incomplete data — some fields or rows present, others missing?"
+    },
+    {
+      "requirement_id": "UI-02",
+      "category": "long-text",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "输入可定位完整名称，正文仅 Monaco 内部横滚，标签/按钮可换行；页面在规定宽度不横滚。",
+      "reason": null,
+      "probe": "What happens with unusually long text — truncation, wrapping, ellipsis, or reflow?"
+    },
+    {
+      "requirement_id": "UI-03",
+      "category": "empty",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "已声明秘密值为空时显示“请录入已声明字段的秘密值，或取消本次保存。”，不创建部分配置。",
+      "reason": null,
+      "probe": "What is shown when there is no data — zero items, an unfilled form, or absent media?"
+    },
+    {
+      "requirement_id": "UI-03",
+      "category": "loading",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "“保存配置与秘密”期间显示完整提交中状态，冻结表单，不能重复提交或声称取消在途事务。",
+      "reason": null,
+      "probe": "What is shown while data or content is still loading (skeleton, spinner, progressive reveal)?"
+    },
+    {
+      "requirement_id": "UI-03",
+      "category": "error",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "vault locked/unavailable/denied/cancelled、认证失败或版本过期显示对应安全文案，销毁值与失效会话；主窗口保留非秘密草稿。",
+      "reason": null,
+      "probe": "What is shown when the load or submit fails (message, retry affordance, partial fallback)?"
+    },
+    {
+      "requirement_id": "UI-03",
+      "category": "populated",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "专用窗口列出配置名、字段路径与掩码输入；无 reveal/复制；主窗口只见引用配置状态。",
+      "reason": null,
+      "probe": "What does the normal populated (happy-path) state look like at a typical volume of content?"
+    },
+    {
+      "requirement_id": "UI-03",
+      "category": "partial",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "多秘密字段必须全部齐备并通过核心验证后才一次原子提交；中途取消无部分业务提交。",
+      "reason": null,
+      "probe": "What is shown for partial or incomplete data — some fields or rows present, others missing?"
+    },
+    {
+      "requirement_id": "UI-03",
+      "category": "overflow",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "专用窗口内容纵向滚动且底部动作可达，长字段路径换行，不裁切错误或按钮。",
+      "reason": null,
+      "probe": "What happens when content exceeds its container — scroll, clip, wrap, or truncate?"
+    },
+    {
+      "requirement_id": "UI-03",
+      "category": "zero-one-many",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "无声明不打开值输入窗口；一个字段正常录入，多个字段按声明顺序列出并单次原子提交。",
+      "reason": null,
+      "probe": "How does the layout read at zero, one, and many items (singular vs plural copy, spacing)?"
+    },
+    {
+      "requirement_id": "UI-03",
+      "category": "long-text",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "配置名、路径与安全错误 overflow-wrap:anywhere；秘密输入不把值回显为普通文本或传给主窗口。",
+      "reason": null,
+      "probe": "What happens with unusually long text — truncation, wrapping, ellipsis, or reflow?"
+    },
+    {
+      "requirement_id": "UI-04",
+      "category": "empty",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "无诊断仅显示“问题 0”，不显示成功庆祝提示。",
+      "reason": null,
+      "probe": "What is shown when there is no data — zero items, an unfilled form, or absent media?"
+    },
+    {
+      "requirement_id": "UI-04",
+      "category": "loading",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "JSON 校验在途不伪造新诊断或保存成功；保持当前正文并显示校验中的非阻塞状态。",
+      "reason": null,
+      "probe": "What is shown while data or content is still loading (skeleton, spinner, progressive reveal)?"
+    },
+    {
+      "requirement_id": "UI-04",
+      "category": "error",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "校验失败显示安全摘要与可行动入口，无原始正文或底层异常；不允许绕过 Rust 校验保存。",
+      "reason": null,
+      "probe": "What is shown when the load or submit fails (message, retry affordance, partial fallback)?"
+    },
+    {
+      "requirement_id": "UI-04",
+      "category": "populated",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "每条诊断含行、列、规则或安全摘要；Enter 定位并聚焦 Monaco。",
+      "reason": null,
+      "probe": "What does the normal populated (happy-path) state look like at a typical volume of content?"
+    },
+    {
+      "requirement_id": "UI-04",
+      "category": "partial",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "诊断缺少可定位坐标时以不可定位的安全摘要呈现，不捏造行列；其他完整诊断仍可操作。",
+      "reason": null,
+      "probe": "What is shown for partial or incomplete data — some fields or rows present, others missing?"
+    },
+    {
+      "requirement_id": "UI-04",
+      "category": "overflow",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "问题区独立纵滚，长摘要换行，诊断列表不撑宽主区域。",
+      "reason": null,
+      "probe": "What happens when content exceeds its container — scroll, clip, wrap, or truncate?"
+    },
+    {
+      "requirement_id": "UI-04",
+      "category": "zero-one-many",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "零诊断显示问题0，一条与多条使用相同可键盘操作列表，计数准确。",
+      "reason": null,
+      "probe": "How does the layout read at zero, one, and many items (singular vs plural copy, spacing)?"
+    },
+    {
+      "requirement_id": "UI-04",
+      "category": "long-text",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "长摘要或规则文本换行且不遮挡定位动作，热区不缩小。",
+      "reason": null,
+      "probe": "What happens with unusually long text — truncation, wrapping, ellipsis, or reflow?"
+    },
+    {
+      "requirement_id": "UI-05",
+      "category": "empty",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "无冲突或脏草稿时不显示确认面板；真正无变化的 Ctrl+S 不提交。",
+      "reason": null,
+      "probe": "What is shown when there is no data — zero items, an unfilled form, or absent media?"
+    },
+    {
+      "requirement_id": "UI-05",
+      "category": "loading",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "重新读取或查询保存结果期间禁用重复动作，不丢弃草稿；先等结果再判断状态。",
+      "reason": null,
+      "probe": "What is shown while data or content is still loading (skeleton, spinner, progressive reveal)?"
+    },
+    {
+      "requirement_id": "UI-05",
+      "category": "error",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "冲突保持旧 expected revision 和草稿；重新读取不能直接覆盖草稿，丢弃前明确确认。",
+      "reason": null,
+      "probe": "What is shown when the load or submit fails (message, retry affordance, partial fallback)?"
+    },
+    {
+      "requirement_id": "UI-05",
+      "category": "partial",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "提交结果未知时显示“暂时无法确认保存结果”，查询持久状态后再处理，不能宣称未保存或无条件重试。",
+      "reason": null,
+      "probe": "What is shown for partial or incomplete data — some fields or rows present, others missing?"
+    },
+    {
+      "requirement_id": "UI-05",
+      "category": "overflow",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "面板与普通确认对话框内容换行/纵滚，错误及按钮在小屏和缩放下可达。",
+      "reason": null,
+      "probe": "What happens when content exceeds its container — scroll, clip, wrap, or truncate?"
+    },
+    {
+      "requirement_id": "UI-05",
+      "category": "long-text",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "配置名与错误作为转义文本，标题和正文换行；“继续编辑”默认安全焦点，关闭后返回触发按钮。",
+      "reason": null,
+      "probe": "What happens with unusually long text — truncation, wrapping, ellipsis, or reflow?"
+    },
+    {
+      "requirement_id": "UI-06",
+      "category": "overflow",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "标题/状态/引用/错误允许换行或可聚焦展开，长修订不撑破三栏；仅 Monaco 代码区可横滚。",
+      "reason": null,
+      "probe": "What happens when content exceeds its container — scroll, clip, wrap, or truncate?"
+    },
+    {
+      "requirement_id": "UI-06",
+      "category": "long-text",
+      "status": "resolved",
+      "verification": "explicit",
+      "resolution": "长中文、无空格路径和修订以 overflow-wrap:anywhere 呈现；不缩小字号、不隐藏关键错误动作。",
+      "reason": null,
+      "probe": "What happens with unusually long text — truncation, wrapping, ellipsis, or reflow?"
+    }
+  ],
+  "coverage": {
+    "applicable": 37,
+    "resolved": 37,
+    "unresolved": 0,
+    "byVerification": {
+      "explicit": 37,
+      "backstop": 0
+    }
+  }
+}
