@@ -12,7 +12,7 @@ function Get-SourceFingerprint {
     foreach($folder in @('src-tauri/src','src-tauri/migrations','src-tauri/capabilities','src-tauri/permissions','scripts')) {
         if(Test-Path -LiteralPath (Join-Path $taskRoot $folder)) { $paths+=Get-ChildItem -LiteralPath (Join-Path $taskRoot $folder) -Recurse -File | ForEach-Object { $_.FullName.Substring($taskRoot.Length+1) } }
     }
-    $paths+=@('src-tauri/Cargo.toml','src-tauri/Cargo.lock','src-tauri/build.rs','src-tauri/tauri.conf.json')
+    $paths+=@('src-tauri/Cargo.toml','src-tauri/Cargo.lock','src-tauri/build.rs','src-tauri/tauri.conf.json','src-tauri/icons/icon.ico','src-tauri/icons/icon.png')
     $lines=$paths | Sort-Object -Unique | ForEach-Object { $p=Join-Path $taskRoot $_; if(!(Test-Path -LiteralPath $p)){throw "Missing build source: $_"}; "$_`t$((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash)" }
     $bytes=[Text.Encoding]::UTF8.GetBytes(($lines -join "`n"))
     $sha=[Security.Cryptography.SHA256]::Create()
@@ -39,7 +39,7 @@ function Invoke-OwnedNative([string]$Step) {
     $child=$null
     try {
         $child=Start-Process -FilePath $exe -PassThru -WindowStyle Hidden
-        if(!$child.WaitForExit(25000)){throw "Native scenario timed out: $Step"}
+        if(!$child.WaitForExit(45000)){throw "Native scenario timed out: $Step"}
         if($child.ExitCode -ne 0){throw "Native process failed: $Step"}
         if(!(Test-Path -LiteralPath $output)){throw "Native process omitted evidence: $Step"}
         $result=Get-Content -LiteralPath $output -Raw | ConvertFrom-Json

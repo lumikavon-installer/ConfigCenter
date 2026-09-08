@@ -1,0 +1,75 @@
+use crate::domain::*;
+use sqlx::{Row, SqlitePool, sqlite::{SqliteConnectOptions,SqlitePoolOptions,SqliteJournalMode,SqliteSynchronous,SqliteRow}, ConnectOptions};
+use std::{path::Path,time::Duration};
+use serde::Serialize;
+pub const SQLITE_SOURCE:&str="2026-03-13 10:38:09 737ae4a34738ffa0c3ff7f9bb18df914dd1cad163f28fd6b6e114a344fe6d618";
+#[derive(Clone,Debug,Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct ConnectionEvidence {
+    pub journal_mode:String,pub synchronous:i64,pub foreign_keys:i64,pub busy_timeout:i64,
+    pub sqlite_version:String,pub sqlite_source_id:String,pub compile_options:Vec<String>,
+}
+async fn inspect(connection:&mut sqlx::SqliteConnection)->Result<ConnectionEvidence,sqlx::Error>{
+    let journal_mode=sqlx::query_scalar("PRAGMA journal_mode").fetch_one(&mut *connection).await?;
+    let synchronous=sqlx::query_scalar("PRAGMA synchronous").fetch_one(&mut *connection).await?;
+    let foreign_keys=sqlx::query_scalar("PRAGMA foreign_keys").fetch_one(&mut *connection).await?;
+    let busy_timeout=sqlx::query_scalar("PRAGMA busy_timeout").fetch_one(&mut *connection).await?;
+    let sqlite_version=sqlx::query_scalar("SELECT sqlite_version()").fetch_one(&mut *connection).await?;
+    let sqlite_source_id=sqlx::query_scalar("SELECT sqlite_source_id()").fetch_one(&mut *connection).await?;
+    let compile_options=sqlx::query_scalar("PRAGMA compile_options").fetch_all(&mut *connection).await?;
+    let evidence=ConnectionEvidence{journal_mode,synchronous,foreign_keys,busy_timeout,sqlite_version,sqlite_source_id,compile_options};
+    if evidence.journal_mode!="wal"||evidence.synchronous!=2||evidence.foreign_keys!=1||evidence.busy_timeout!=5000||evidence.sqlite_version!="3.51.3"||evidence.sqlite_source_id!=SQLITE_SOURCE {return Err(sqlx::Error::Protocol("storage settings mismatch".into()));}
+    Ok(evidence)
+}
+fn db_error(error:sqlx::Error)->SafeError {
+    if let Some(db)=error.as_database_error(){
+        if db.is_unique_violation(){return SafeError::new("NAME_CONFLICT");}
+        if matches!(db.code().as_deref(),Some("5"|"6"|"261"|"517")){return SafeError::new("DB_BUSY");}
+    }
+    SafeError::new("DISK_WRITE_FAILED")
+}
+pub struct SqliteRepository { pool:SqlitePool, pub dataset_id:String }
+impl SqliteRepository {
+    pub async fn open_checked(path:&Path)->Result<Self,SafeError>{
+        if !path.is_absolute()||path.to_string_lossy().starts_with("\\\\"){return Err(SafeError::new("ACCESS_DENIED"));}
+        std::fs::create_dir_all(path.parent().ok_or_else(||SafeError::new("ACCESS_DENIED"))?).map_err(|_|SafeError::new("DISK_WRITE_FAILED"))?;
+        let options=SqliteConnectOptions::new().filename(path).create_if_missing(true).journal_mode(SqliteJournalMode::Wal).synchronous(SqliteSynchronous::Full).foreign_keys(true).busy_timeout(Duration::from_millis(5000)).disable_statement_logging();
+        let pool=SqlitePoolOptions::new().max_connections(4).after_connect(|connection,_|Box::pin(async move{inspect(connection).await?;Ok(())})).connect_with(options).await.map_err(db_error)?;
+        sqlx::migrate!("./migrations").run(&pool).await.map_err(|_|SafeError::new("STORAGE_CORRUPT"))?;
+        let mut tx=pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_error)?;
+        sqlx::query("INSERT OR IGNORE INTO dataset_identity(singleton,id,schema_version) VALUES(1,?,1)").bind(new_id()?).execute(&mut *tx).await.map_err(db_error)?;
+        let count:i64=sqlx::query_scalar("SELECT count(*) FROM workspaces").fetch_one(&mut *tx).await.map_err(db_error)?;
+        if count==0{sqlx::query("INSERT INTO workspaces(id,name) VALUES(?,'本地空间')").bind(new_id()?).execute(&mut *tx).await.map_err(db_error)?;}
+        let dataset_id=sqlx::query_scalar("SELECT id FROM dataset_identity WHERE singleton=1 AND schema_version=1").fetch_one(&mut *tx).await.map_err(db_error)?;
+        tx.commit().await.map_err(db_error)?;Ok(Self{pool,dataset_id})
+    }
+    pub async fn list_workspaces(&self)->Result<Vec<Workspace>,SafeError>{
+        sqlx::query("SELECT id,name FROM workspaces ORDER BY name COLLATE BINARY").fetch_all(&self.pool).await.map_err(db_error)?.into_iter().map(|r|Ok(Workspace{id:r.try_get("id").map_err(db_error)?,name:r.try_get("name").map_err(db_error)?})).collect()
+    }
+    pub async fn list_configs(&self,space:&str)->Result<Vec<ConfigView>,SafeError>{
+        sqlx::query("SELECT c.dataset_id,c.workspace_id,c.id AS config_id,c.name,c.format,r.body,r.id AS revision_id,r.parent_revision_id,r.body_hash,c.created_at FROM configs c JOIN config_revisions r ON r.id=c.current_revision_id WHERE c.workspace_id=? ORDER BY c.name COLLATE BINARY").bind(space).fetch_all(&self.pool).await.map_err(db_error)?.iter().map(view).collect()
+    }
+    pub async fn read(&self,space:&str,id:&str)->Result<Option<ConfigView>,SafeError>{
+        sqlx::query("SELECT c.dataset_id,c.workspace_id,c.id AS config_id,c.name,c.format,r.body,r.id AS revision_id,r.parent_revision_id,r.body_hash,c.created_at FROM configs c JOIN config_revisions r ON r.id=c.current_revision_id WHERE c.workspace_id=? AND c.id=?").bind(space).bind(id).fetch_optional(&self.pool).await.map_err(db_error)?.as_ref().map(view).transpose()
+    }
+    pub async fn create(&self,request:SaveRequest)->Result<ConfigView,SafeError>{
+        let revision=new_id()?;let hash=content_hash(&request.body);
+        let mut tx=self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_error)?;
+        sqlx::query("INSERT INTO configs(id,dataset_id,workspace_id,name,format,current_revision_id) VALUES(?,?,?,?,'json',?)").bind(&request.config_id).bind(&self.dataset_id).bind(&request.workspace_id).bind(&request.name).bind(&revision).execute(&mut *tx).await.map_err(db_error)?;
+        sqlx::query("INSERT INTO config_revisions(id,config_id,parent_revision_id,body,body_hash) VALUES(?,?,NULL,?,?)").bind(&revision).bind(&request.config_id).bind(&request.body).bind(&hash).execute(&mut *tx).await.map_err(db_error)?;
+        sqlx::query("INSERT INTO audit_events(id,dataset_id,config_id,correlation_id,revision_id,parent_revision_id,body_hash,actor,action,result,source) VALUES(?,?,?,?,?,NULL,?,'desktop','create','committed','application')").bind(new_id()?).bind(&self.dataset_id).bind(&request.config_id).bind(&request.correlation_id).bind(&revision).bind(&hash).execute(&mut *tx).await.map_err(db_error)?;
+        let created_at=sqlx::query_scalar("SELECT created_at FROM configs WHERE id=?").bind(&request.config_id).fetch_one(&mut *tx).await.map_err(db_error)?;
+        // Construct response before commit; no fallible read after a known committed write.
+        let result=ConfigView{dataset_id:self.dataset_id.clone(),workspace_id:request.workspace_id,config_id:request.config_id,name:request.name,format:request.format,body:request.body,revision_id:revision,parent_revision_id:None,body_hash:hash,created_at:Some(created_at)};
+        tx.commit().await.map_err(|_|SafeError::new("OUTCOME_UNKNOWN"))?;Ok(result)
+    }
+    pub async fn verify_initial_receipt(&self,value:&ConfigView,correlation:&str)->Result<(),SafeError>{
+        let count:i64=sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE dataset_id=? AND config_id=? AND correlation_id=? AND revision_id=? AND parent_revision_id IS NULL AND body_hash=? AND result='committed'").bind(&value.dataset_id).bind(&value.config_id).bind(correlation).bind(&value.revision_id).bind(&value.body_hash).fetch_one(&self.pool).await.map_err(db_error)?;
+        if count!=1{return Err(SafeError::new("STORAGE_CORRUPT"));}Ok(())
+    }
+    pub async fn connection_evidence(&self)->Result<ConnectionEvidence,SafeError>{let mut connection=self.pool.acquire().await.map_err(db_error)?;inspect(&mut connection).await.map_err(db_error)}
+    pub async fn close(&self){self.pool.close().await;}
+}
+fn view(row:&SqliteRow)->Result<ConfigView,SafeError>{
+    Ok(ConfigView{dataset_id:row.try_get("dataset_id").map_err(db_error)?,workspace_id:row.try_get("workspace_id").map_err(db_error)?,config_id:row.try_get("config_id").map_err(db_error)?,name:row.try_get("name").map_err(db_error)?,format:row.try_get("format").map_err(db_error)?,body:row.try_get("body").map_err(db_error)?,revision_id:row.try_get("revision_id").map_err(db_error)?,parent_revision_id:row.try_get("parent_revision_id").map_err(db_error)?,body_hash:row.try_get("body_hash").map_err(db_error)?,created_at:row.try_get("created_at").map_err(db_error)?})
+}

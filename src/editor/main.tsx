@@ -1,0 +1,152 @@
+import { useEffect, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { invoke } from '@tauri-apps/api/core';
+import * as monaco from 'monaco-editor/editor/editor.api';
+import { jsonDefaults, getWorker, type IJSONWorker } from 'monaco-editor/languages/features/json/register';
+import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
+import JsonWorker from 'monaco-editor/languages/features/json/json.worker?worker';
+import type { ConfigView, Workspace, SaveRequest, SafeError, Diagnostic } from '../shared/contracts';
+import './tokens.css';
+
+self.MonacoEnvironment = { getWorker: (_moduleId, label) => label === 'json' ? new JsonWorker() : new EditorWorker() };
+jsonDefaults.setDiagnosticsOptions({ validate: true, allowComments: false, trailingCommas: 'error', enableSchemaRequest: false, schemas: [] });
+const id = () => crypto.randomUUID().replaceAll('-', '');
+const readFailure = '无法读取配置。请重试；此操作不会修改已保存内容。';
+const invalidJson = 'JSON 格式不完整或无效。请修复问题面板中标记的位置后保存。';
+const safeMessages: Record<string,string> = {
+  NAME_CONFLICT: '当前空间已有同名配置。请修改名称后重试。',
+  DB_BUSY: '数据库正忙，本次未保存。请稍后重试，草稿仍保留。',
+  DISK_WRITE_FAILED: '无法写入本地数据。请检查磁盘空间和访问权限后重试，草稿仍保留。',
+  OUTCOME_UNKNOWN: '暂时无法确认保存结果。请重新读取已保存状态；当前草稿仍保留。',
+  INVALID_JSON: invalidJson, JSON_LIMIT: invalidJson,
+  SECRET_BOUNDARY: '普通编辑器不能提交秘密值或伪造引用。请等待可信秘密录入功能。',
+  UNSUPPORTED: '此操作尚未开放。',
+};
+function safeError(value: unknown): SafeError {
+  if(value && typeof value==='object' && 'code' in value && typeof value.code==='string' && safeMessages[value.code]) return { code:value.code, message:safeMessages[value.code] };
+  // A lost IPC response is never proof of rollback.
+  return {code:'OUTCOME_UNKNOWN',message:safeMessages.OUTCOME_UNKNOWN};
+}
+const ConfigIpc = {
+  spaces:()=>invoke<Workspace[]>('list_workspaces'), list:(workspaceId:string)=>invoke<ConfigView[]>('list_configs',{workspaceId}),
+  read:(workspaceId:string,configId:string)=>invoke<ConfigView|null>('read_config',{workspaceId,configId}),
+  create:(request:SaveRequest)=>invoke<ConfigView>('create_config',{request}), update:(request:SaveRequest)=>invoke<ConfigView>('update_config',{request}),
+};
+
+interface EditorProps { value:string; modelId:string; frozen:boolean; onChange:(body:string)=>void; onDiagnostics:(items:Diagnostic[],pending:boolean)=>void; onReady:(editor:monaco.editor.IStandaloneCodeEditor|null)=>void }
+function JsonEditor({value,modelId,frozen,onChange,onDiagnostics,onReady}:EditorProps) {
+  const host=useRef<HTMLDivElement>(null), editor=useRef<monaco.editor.IStandaloneCodeEditor|null>(null);
+  const callbacks=useRef({onChange,onDiagnostics,onReady}); callbacks.current={onChange,onDiagnostics,onReady};
+  const [failed,setFailed]=useState(false),[ready,setReady]=useState(false),[attempt,setAttempt]=useState(0);
+  useEffect(()=>{
+    let alive=true;let change:monaco.IDisposable|undefined;let observer:ResizeObserver|undefined;let model:monaco.editor.ITextModel|undefined;
+    try {
+      model=monaco.editor.createModel(value,'json',monaco.Uri.parse(`configcenter://local/${modelId}.json`));
+      editor.current=monaco.editor.create(host.current!,{model,fontSize:14,fontWeight:'400',fontFamily:'Cascadia Code, monospace',minimap:{enabled:false},automaticLayout:false,scrollBeyondLastLine:false,tabFocusMode:true,ariaLabel:'JSON 正文编辑器',readOnly:frozen});
+      const instance=editor.current;
+      const validate=async()=>{
+        if(!model||!alive)return;const version=model.getVersionId(),body=model.getValue();
+        callbacks.current.onDiagnostics([],true);
+        let validationStage='WORKER_LOAD';
+        try {
+          // Monaco registers JSON lazily after the model's onLanguage event.
+          // Await that registration rather than treating its scheduling race
+          // as a failed offline worker. Other errors still fail closed.
+          const awaitRegisteredWorker=async()=>{
+            for(let attempt=0;attempt<60;attempt++){
+              try{return await getWorker();}
+              catch(error){if(error!=='JSON not registered!'||!alive)throw error;await new Promise(resolve=>setTimeout(resolve,50));}
+            }
+            throw Error('JSON_REGISTRATION_TIMEOUT');
+          };
+          const worker=await awaitRegisteredWorker();
+          validationStage='WORKER_SYNC';
+          // 0.56's concrete JSONWorker exports doValidation; its public minimal
+          // IJSONWorker declaration lists only AST/schema methods.
+          const client=await worker(model.uri) as IJSONWorker & {doValidation:(uri:string)=>Promise<{range:{start:{line:number;character:number}}}[]>};
+          validationStage='WORKER_VALIDATE';
+          const results=await client.doValidation(model.uri.toString());
+          if(!alive||model.isDisposed()||model.getVersionId()!==version)return;
+          const items:Diagnostic[]=results.map(d=>({code:'JSON_SYNTAX',message:'JSON 语法不符合规则。',line:d.range.start.line+1,column:d.range.start.character+1}));
+          if(!body.trim()&&!items.length)items.push({code:'EMPTY_JSON',message:'请输入有效的 JSON。'});
+          if(new TextEncoder().encode(body).length>1048576)items.push({code:'JSON_LIMIT',message:'正文不能超过 1 MiB。'});
+          callbacks.current.onDiagnostics(items,false);
+        } catch { if(alive){host.current?.setAttribute('data-validation-failure',validationStage);callbacks.current.onDiagnostics([{code:validationStage,message:'JSON 校验未能完成，请重新校验。'}],false);} }
+      };
+      change=model.onDidChangeContent(()=>{callbacks.current.onChange(model!.getValue());void validate();});
+      instance.addAction({id:'configcenter.validate',label:'校验 JSON',run:()=>validate()});
+      observer=new ResizeObserver(()=>instance.layout());observer.observe(host.current!);
+      setFailed(false);setReady(true);callbacks.current.onReady(instance);void validate();
+    }catch{setFailed(true);setReady(false);callbacks.current.onDiagnostics([{code:'EDITOR_UNAVAILABLE',message:'编辑器未能加载。请重试加载编辑器。'}],false);}
+    return()=>{alive=false;change?.dispose();observer?.disconnect();editor.current?.dispose();model?.dispose();editor.current=null;callbacks.current.onReady(null);};
+  },[modelId,attempt]);
+  useEffect(()=>{editor.current?.updateOptions({readOnly:frozen});},[frozen]);
+  return <section className="editor-area" aria-label="JSON 编辑区" data-editor-ready={ready}>
+    {!ready&&!failed&&<p>正在加载编辑器…</p>}
+    {failed&&<div role="alert"><p>编辑器未能加载。请重试加载编辑器。</p><button onClick={()=>setAttempt(x=>x+1)}>重新加载编辑器</button></div>}
+    <div ref={host} className="monaco-host"/>
+  </section>;
+}
+function ProblemsPanel({diagnostics,editor,pending}:{diagnostics:Diagnostic[];editor:monaco.editor.IStandaloneCodeEditor|null;pending:boolean}) {
+  return <section className="problems" aria-label="问题"><h2>问题 {diagnostics.length}</h2>{pending&&<span>正在校验 JSON…</span>}
+    <ul>{diagnostics.map((d,i)=><li key={`${d.code}-${i}`}>{d.line&&d.column?<button onClick={()=>{editor?.setPosition({lineNumber:d.line!,column:d.column!});editor?.revealLineInCenter(d.line!);editor?.focus();}}>第 {d.line} 行，第 {d.column} 列：{d.message}</button>:<p>{d.message}（无可定位坐标）</p>}</li>)}</ul>
+  </section>;
+}
+function Workbench() {
+  const [spaces,setSpaces]=useState<Workspace[]>([]),[space,setSpace]=useState(''),[configs,setConfigs]=useState<ConfigView[]>([]);
+  const [listLoading,setListLoading]=useState(true),[readLoading,setReadLoading]=useState(false),[readError,setReadError]=useState<'list'|'body'|null>(null);
+  const [selected,setSelected]=useState<ConfigView|null>(null),[draftId,setDraftId]=useState<string|null>(null),[name,setName]=useState(''),[body,setBody]=useState('{}');
+  const [saving,setSaving]=useState(false),[error,setError]=useState<SafeError|null>(null),[diagnostics,setDiagnostics]=useState<Diagnostic[]>([]),[validating,setValidating]=useState(false);
+  const [editor,setEditor]=useState<monaco.editor.IStandaloneCodeEditor|null>(null),[listOpen,setListOpen]=useState(false);
+  const inFlight=useRef(false),lastRead=useRef<string|null>(null),saveAction=useRef<()=>Promise<boolean>>(async()=>false);
+  const dirty=!!draftId&&(!selected||name!==selected.name||body!==selected.body);
+  const validName=name.trim().length>0&&[...name.trim()].length<=128&&!/[\u0000-\u001f\u007f-\u009f]/u.test(name.trim());
+  const canSave=dirty&&validName&&!!space&&!!editor&&!listLoading&&!readLoading&&!saving&&!validating&&diagnostics.length===0&&error?.code!=='OUTCOME_UNKNOWN';
+  async function loadList(target?:string) {
+    setListLoading(true);setReadError(null);
+    try {const all=await ConfigIpc.spaces();setSpaces(all);const current=target||space||all[0]?.id;if(!current)throw Error();setSpace(current);setConfigs(await ConfigIpc.list(current));}
+    catch{setReadError('list');}finally{setListLoading(false);}
+  }
+  useEffect(()=>{void loadList();},[]);
+  async function read(id:string) {
+    if(inFlight.current)return;lastRead.current=id;setReadLoading(true);setReadError(null);
+    try{const value=await ConfigIpc.read(space,id);if(!value)throw Error();setSelected(value);setName(value.name);setBody(value.body);setDraftId(null);queueMicrotask(()=>setDraftId(value.configId));setError(null);setListOpen(false);}
+    catch{setReadError('body');}finally{setReadLoading(false);}
+  }
+  function newConfig(){if(inFlight.current)return;setSelected(null);setDraftId(id());setName('');setBody('{}');setError(null);setListOpen(false);}
+  async function save():Promise<boolean> {
+    if(!canSave||inFlight.current)return false;
+    const request:SaveRequest={workspaceId:space,configId:draftId!,name,format:'json',body,expectedRevision:selected?.revisionId??null,correlationId:id()};
+    inFlight.current=true;setSaving(true);setError(null);
+    try{const committed=await (selected?ConfigIpc.update(request):ConfigIpc.create(request));setSelected(committed);setName(committed.name);setBody(committed.body);setConfigs(old=>[...old.filter(c=>c.configId!==committed.configId),committed]);return true;}
+    catch(failure){setError(safeError(failure));return false;}
+    finally{inFlight.current=false;setSaving(false);editor?.focus();}
+  }
+  saveAction.current=save;
+  useEffect(()=>{const handler=(event:KeyboardEvent)=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'){event.preventDefault();event.stopPropagation();void saveAction.current();}};window.addEventListener('keydown',handler,true);return()=>window.removeEventListener('keydown',handler,true);},[]);
+  return <div className="workbench">
+    <nav className="navigation" aria-label="主导航"><h1>ConfigCenter</h1><label htmlFor="space">空间</label><select id="space" value={space} disabled={saving||listLoading} onChange={e=>void loadList(e.target.value)}>{spaces.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select><p>配置</p><button onClick={()=>void invoke('exit_app')} disabled={saving}>退出应用</button></nav>
+    <aside className={`config-list ${listOpen?'open':''}`} aria-label="配置列表" data-list-ready={!listLoading&&!readError}>
+      <header><h2>配置</h2><span>{configs.length} 项</span></header><button id="new-config" onClick={newConfig} disabled={saving||listLoading}>新建 JSON 配置</button><button className="close-list" onClick={()=>setListOpen(false)}>关闭配置列表</button>
+      {listLoading?<p>正在读取配置…</p>:configs.length===0?<div className="empty"><h2>还没有配置</h2><p>在当前空间创建一个 JSON 配置，保存后可在下次打开时继续使用。</p></div>:<ul>{configs.map(c=><li key={c.configId}><button data-config-id={c.configId} aria-current={selected?.configId===c.configId?'true':undefined} title={c.name} disabled={saving||readLoading} onClick={()=>void read(c.configId)}><span className="name">{c.name}</span><span className="metadata">JSON</span></button></li>)}</ul>}
+    </aside>
+    <main data-current-config={selected?.configId??''} data-revision={selected?.revisionId??''} data-body-hash={selected?.bodyHash??''} data-save-state={saving?'saving':dirty?'dirty':selected?'saved':'empty'}>
+      <button className="open-list" onClick={()=>setListOpen(true)}>选择配置</button>
+      {readError&&<div role="alert" className="error"><p>{readFailure}</p><button onClick={()=>readError==='list'?void loadList():lastRead.current&&void read(lastRead.current)}>{readError==='list'?'重新读取配置列表':'重新读取配置正文'}</button></div>}
+      {readLoading&&<p>正在读取正文…</p>}
+      {!draftId?<div className="unselected">选择一个配置，或新建 JSON 配置。</div>:<>
+        <header className="editor-header"><h2>{selected?.name||'新建 JSON 配置'}</h2><p>{spaces.find(s=>s.id===space)?.name} · JSON</p>
+          <label htmlFor="config-name">配置名称</label><input id="config-name" value={name} disabled={saving} aria-invalid={!validName} aria-describedby="name-help" onChange={e=>setName(e.target.value)}/><span id="name-help">{!validName?'请输入配置名称。':''}</span>
+          <p className="guidance">请勿在编辑器中输入秘密值。先声明秘密字段，再在专用窗口中录入。</p>
+          <div className="toolbar"><button disabled={saving||!editor} onClick={()=>void editor?.getAction('configcenter.validate')?.run()}>校验 JSON</button><button id="save-config" className="primary" disabled={!canSave} aria-busy={saving} onClick={()=>void save()}>{saving?'正在保存…':selected?'保存更改':'创建配置'}</button></div>
+        </header>
+        {error&&<div className="error" role="alert"><p>{error.message}</p>{error.code==='OUTCOME_UNKNOWN'?<button disabled={readLoading} onClick={()=>void read(draftId)}>查询保存结果</button>:<button disabled={!canSave} onClick={()=>void save()}>重新保存配置</button>}</div>}
+        <JsonEditor key={draftId} modelId={draftId} value={body} frozen={saving||readLoading} onChange={setBody} onDiagnostics={(items,pending)=>{setDiagnostics(items);setValidating(pending);}} onReady={setEditor}/>
+        <p className="keyboard-help">Tab 移动焦点；Ctrl+M 切换编辑器 Tab 模式。</p>
+        <ProblemsPanel diagnostics={diagnostics} editor={editor} pending={validating}/>
+        <footer><span aria-live="polite">{saving?'正在保存…':dirty?'未保存更改':'已保存'}</span><span className="metadata">修订 {selected?.revisionId??'—'} · {selected?.createdAt??'—'}</span></footer>
+      </>}
+    </main>
+  </div>;
+}
+createRoot(document.getElementById('root')!).render(<Workbench/>);
