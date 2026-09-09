@@ -4,10 +4,10 @@ milestone: v1.0
 current_phase: 01
 current_phase_name: 安全保存与重启读取
 status: executing
-stopped_at: Plan 01-04 automated evidence complete; awaiting blocking Windows human verification
-last_updated: "2026-09-09T09:15:42Z"
+stopped_at: Plan 01-04 halted after explicit user deferral of blocking Windows human verification
+last_updated: "2026-09-09T09:31:00Z"
 last_activity: 2026-09-09
-last_activity_desc: Automated native evidence passed; default release app launched for the blocking human checkpoint
+last_activity_desc: Automated native evidence passed; user explicitly deferred the 41-row Windows acceptance checkpoint
 state_head: 58178fc
 progress:
   total_phases: 7
@@ -29,8 +29,8 @@ See: .planning/PROJECT.md (updated 2026-09-07)
 
 Phase: 01 (安全保存与重启读取) — EXECUTING
 Plan: 4 of 4
-Status: Executing 01-04; preceding plans verified
-Last activity: 2026-09-09 — 25 Rust, 2 native vault and 7 frontend tests passed; 10 evidence reports and six negative gate tests passed; default release app launched for observation
+Status: 01-04 halted by explicit user deferral; preceding plans verified
+Last activity: 2026-09-09 — 25 Rust, 2 native vault and 7 frontend tests passed; 10 evidence reports and six negative gate tests passed; 41 real observations remain not-run
 
 Progress: Phase 01 plans 3/4 complete; milestone percentage not calculated (future phases unscoped)
 

@@ -34,7 +34,7 @@ v1.0 MVP 保留全部 53 条 P0 需求：先交付真实 Windows/Tauri 上安全
   4. 用户保存成功时正文、不可变修订、父修订、hash 和脱敏审计一致；故障注入及进程崩溃重启后只能观察到全部旧状态或全部新状态。
   5. 两个客户端基于同一修订修改时仅有效提交成功，过期 expected revision 在事务内被拒绝并显示冲突，已提交正文不被覆盖。
 
-**Plans**: 4 executable plans（11 tasks，4 sequential waves；实施与原生验收尚未执行）
+**Plans**: 4 executable plans（11 tasks，4 sequential waves；实施与自动证据已执行，真实人工验收按用户决定延期）
 **UI hint**: yes
 
 Plans:
@@ -52,7 +52,7 @@ Plans:
 
 **Wave 4** *(blocked on Wave 3 completion)*
 
-- [ ] 01-04-PLAN.md: 原生权限/秘密出口证据、真实离线 Windows 与跨用户 vault 验收。
+- [ ] 01-04-PLAN.md: 原生权限/秘密出口证据、真实离线 Windows 与跨用户 vault 验收（自动部分完成；人工部分按用户决定延期）。
 
 **Scope boundary**: 只完成 JSON 与最小空间/配置选择、保存、错误/冲突反馈；不提前承担完整配置库、五格式、diff、轮换、导入或代理端点。单实例所有权和真正退出只建立核心骨架，完整 DESK 验收归 Phase 4。SAFE-07、QUAL-02、QUAL-06 从本阶段起约束每个实现与负向检查，跨全部入口/出口的完整需求验收归 Phase 7，不在本阶段标记部分 Complete。
 **Planning gates**: 明确 Windows vault 后端及可信窗口权限；锁定可解析构建的工具链和依赖，真实连接回读 SQLite 引擎/编译信息及 WAL/FULL/foreign_keys/busy_timeout；在真实 WebView2/CSP 下检验本地 workers。保存成功不能由内存库、浏览器原型或仅构建替代。
