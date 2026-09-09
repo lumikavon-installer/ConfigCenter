@@ -40,7 +40,7 @@ v1.0 MVP 保留全部 53 条 P0 需求：先交付真实 Windows/Tauri 上安全
 Plans:
 **Wave 1**
 
-- [ ] 01-01-PLAN.md: 真实 UI→IPC→文件 SQLite 保存/读取/重启 tracer，以及离线 JSON 与工作台状态。
+- [x] 01-01-PLAN.md: 真实 UI→IPC→文件 SQLite 保存/读取/重启 tracer，以及离线 JSON 与工作台状态。
 
 **Wave 2** *(blocked on Wave 1 completion)*
 
@@ -182,7 +182,7 @@ SAFE-07、QUAL-02、QUAL-06 是从 Phase 1 起持续执行的实现约束，在 
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. 安全保存与重启读取 | 0/4 | Not started | - |
+| 1. 安全保存与重启读取 | 1/4 | In Progress|  |
 | 2. 日常配置库与编辑历史 | 0/TBD | Not started | - |
 | 3. 可恢复的数据与密钥迁移 | 0/TBD | Not started | - |
 | 4. Windows 桌面常驻与健康状态 | 0/TBD | Not started | - |
