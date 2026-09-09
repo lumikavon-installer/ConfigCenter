@@ -30,6 +30,26 @@ fn request(workspace_id: &str, name: &str, body: &str) -> SaveRequest {
 }
 
 #[tokio::test]
+async fn name_uniqueness_is_scoped_to_workspace() {
+    let path=dataset();
+    let service=ConfigService::open(&path).await.unwrap();
+    let first=service.list_workspaces().await.unwrap().remove(0).id;
+    service.create_config(request(&first,"same","{}")).await.unwrap();
+    service.close().await;
+    // Fixture setup only while the application writer is closed.
+    let pool=sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&path)).await.unwrap();
+    let second=new_id().unwrap();
+    sqlx::query("INSERT INTO workspaces(id,name) VALUES(?,'second fixture space')").bind(&second).execute(&pool).await.unwrap();
+    pool.close().await;
+    let service=ConfigService::open(&path).await.unwrap();
+    let saved=service.create_config(request(&second,"same","[]")).await.unwrap();
+    assert_eq!(saved.workspace_id,second);
+    assert_eq!(service.list_configs(&first).await.unwrap().len(),1);
+    assert_eq!(service.list_configs(&second).await.unwrap().len(),1);
+    service.close().await;
+}
+
+#[tokio::test]
 async fn create_commits_identical_bytes_revision_and_receipt_then_reopens() {
     let path = dataset();
     let service = ConfigService::open(&path).await.unwrap();

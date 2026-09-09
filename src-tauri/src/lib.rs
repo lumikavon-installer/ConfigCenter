@@ -6,7 +6,7 @@ pub mod sqlite;
 use application::ConfigService;
 use domain::*;
 use std::sync::{Mutex,atomic::{AtomicBool,Ordering}};
-use tauri::{Manager,Webview,WebviewWindow,WebviewWindowBuilder,WebviewUrl,State};
+use tauri::{Emitter,Manager,Webview,WebviewWindow,WebviewWindowBuilder,WebviewUrl,State};
 
 pub struct CoreState { pub service:ConfigService, owned:Mutex<Option<WebviewWindow>>, exiting:AtomicBool }
 fn local_origin(url:&tauri::Url)->bool {
@@ -30,7 +30,19 @@ async fn list_workspaces(webview:Webview,state:State<'_,CoreState>)->Result<Vec<
 #[tauri::command]
 async fn list_configs(webview:Webview,state:State<'_,CoreState>,workspace_id:String)->Result<Vec<ConfigView>,SafeError>{authorize(&webview,&state)?;state.service.list_configs(&workspace_id).await}
 #[tauri::command]
-async fn read_config(webview:Webview,state:State<'_,CoreState>,workspace_id:String,config_id:String)->Result<Option<ConfigView>,SafeError>{authorize(&webview,&state)?;state.service.read_config(&workspace_id,&config_id).await}
+async fn read_config(webview:Webview,state:State<'_,CoreState>,workspace_id:String,config_id:String)->Result<Option<ConfigView>,SafeError>{
+    authorize(&webview,&state)?;
+    #[cfg(feature="native-test")]
+    if std::env::var("CONFIGCENTER_NATIVE_SCENARIO").as_deref()==Ok("editor") {
+        // Explicit adapter-fault injection, not evidence of a real disk failure.
+        static FIRST_READ:AtomicBool=AtomicBool::new(true);
+        if FIRST_READ.swap(false,Ordering::SeqCst) {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            return Err(SafeError::new("READ_FAILED"));
+        }
+    }
+    state.service.read_config(&workspace_id,&config_id).await
+}
 #[tauri::command]
 async fn create_config(webview:Webview,state:State<'_,CoreState>,request:serde_json::Value)->Result<ConfigView,SafeError>{authorize(&webview,&state)?;let request=serde_json::from_value(request).map_err(|_|SafeError::new("SECRET_BOUNDARY"))?;state.service.create_config(request).await}
 #[tauri::command]
@@ -90,7 +102,7 @@ pub fn run() {
     }).build(tauri::generate_context!()).expect("ConfigCenter startup failed");
     app.run(|app,event|{match event {
         tauri::RunEvent::WindowEvent{event:tauri::WindowEvent::CloseRequested{api,..},..}=>{
-            api.prevent_close();let app=app.clone();tauri::async_runtime::spawn(async move{let state=app.state::<CoreState>();state.service.close().await;state.exiting.store(true,Ordering::SeqCst);app.exit(0);});
+            api.prevent_close();if let Some(window)=app.get_webview_window("main"){let _=window.emit("configcenter:close-requested",());}
         },
         tauri::RunEvent::ExitRequested{api,..}=>{if !app.state::<CoreState>().exiting.load(Ordering::SeqCst){api.prevent_exit();}},
         _=>{}

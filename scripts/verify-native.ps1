@@ -55,6 +55,15 @@ $first=Invoke-OwnedNative 'tracer-create'
 $second=Invoke-OwnedNative 'tracer-reopen'
 if($first.uiSaveActions -ne 1 -or $first.pid -eq $second.pid -or $first.configId -ne $second.configId -or $first.revisionId -ne $second.revisionId -or $first.bodyHash -ne $second.bodyHash){throw 'UI save/reopen identity mismatch'}
 $runs=@($first,$second)
-if($Scenario -eq 'editor'){$runs+=Invoke-OwnedNative 'editor'}
+if($Scenario -eq 'editor'){
+    $editorResult=Invoke-OwnedNative 'editor'
+    foreach($assertion in @('incomplete-read-blocks-save','injected-read-failure-retry','same-object-reload-resets-model')) {
+        if($editorResult.uiAssertions -notcontains $assertion){throw "Missing editor assertion: $assertion"}
+    }
+    foreach($assertion in @('dirty-cancel-safe-focus','dirty-cancel-preserves-draft','invalid-json-blocks-save','diagnostic-focuses-editor','valid-json-recovers','dirty-discard-closes-new','unchanged-shortcut-suppressed','one-item-list','duplicate-name-preserves-draft','many-item-list','keyboard-save','escape-dirty-guard')) {
+        if($editorResult.uiAssertions -notcontains $assertion){throw "Missing editor assertion: $assertion"}
+    }
+    $runs+=$editorResult
+}
 @{scenario=$Scenario;passed=$true;build=$build;runs=$runs;timestamp=[DateTime]::UtcNow.ToString('o')} | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $artifactRoot "$Scenario.json") -Encoding UTF8
 Write-Output "PASS native $Scenario ($($runs.Count) owned processes)"

@@ -4,8 +4,20 @@
   let stage='list';
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const until = async fn => { for(let i=0;i<400;i++){const value=fn();if(value)return value;await sleep(50);}throw Error('UI_TIMEOUT'); };
-  const click = async id => {const e=await until(()=>document.getElementById(id));if(e.disabled)throw Error('CONTROL_DISABLED:'+id);e.click();};
+  const click = async id => {const e=await until(()=>document.getElementById(id));if(e.disabled)throw Error('CONTROL_DISABLED:'+id);e.click();await sleep(0);};
   const setInput = (input,value) => {Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,value);input.dispatchEvent(new Event('input',{bubbles:true}));};
+  const assertions=[];
+  const editJson=async text=>{
+    const input=await until(()=>document.querySelector('.monaco-editor .native-edit-context')||document.querySelector('.monaco-editor textarea:not([readonly])'));
+    input.focus();
+    input.dispatchEvent(new KeyboardEvent('keydown',{key:'a',code:'KeyA',keyCode:65,which:65,ctrlKey:true,bubbles:true,cancelable:true}));
+    // Monaco's native EditContext key handler resolves selection asynchronously.
+    await sleep(50);
+    const clipboardData=new DataTransfer();
+    clipboardData.setData('text/plain',text);
+    input.dispatchEvent(new ClipboardEvent('paste',{clipboardData,bubbles:true,cancelable:true}));
+    await sleep(0);
+  };
   try {
     await until(()=>document.querySelector('[data-list-ready="true"]'));
     if (__SCENARIO__==='tracer-create') {
@@ -22,22 +34,92 @@
     } else {
       const row=await until(()=>document.querySelector('[data-config-id]'));
       row.click();
+      if(__SCENARIO__==='editor'){
+        stage='injected-read-failure';
+        await until(()=>document.querySelector('main')?.textContent.includes('正在读取正文'));
+        if(document.getElementById('save-config')&&!document.getElementById('save-config').disabled)throw Error('SAVE_DURING_READ');
+        await until(()=>document.querySelector('[role="alert"]')?.textContent.includes('无法读取配置。请重试；此操作不会修改已保存内容。'));
+        const retry=[...document.querySelectorAll('button')].find(button=>button.textContent==='重新读取配置正文');
+        if(!retry)throw Error('MISSING_READ_RETRY');
+        retry.click();
+        assertions.push('incomplete-read-blocks-save','injected-read-failure-retry');
+      }
       await until(()=>document.querySelector('[data-save-state="saved"]'));
       await until(()=>document.querySelector('[data-editor-ready="true"]'));
     }
     if(__SCENARIO__==='editor'){
+      const committedId=document.querySelector('[data-current-config]').dataset.currentConfig;
       stage='dirty-guard';
       await click('new-config');
+      await until(()=>document.querySelector('[data-save-state="dirty"]')&&!document.querySelector('[data-current-config]').dataset.currentConfig);
       setInput(await until(()=>document.getElementById('config-name')),'保留草稿');
+      await until(()=>document.getElementById('config-name')?.value==='保留草稿'&&document.getElementById('config-name')?.getAttribute('aria-invalid')==='false');
       await click('cancel-new');
       await until(()=>document.querySelector('dialog[open]'));
       if(document.activeElement?.id!=='keep-editing')throw Error('UNSAFE_DEFAULT_FOCUS');
       await click('keep-editing');
       if(document.getElementById('config-name').value!=='保留草稿')throw Error('DRAFT_LOST');
+      assertions.push('dirty-cancel-safe-focus','dirty-cancel-preserves-draft');
+      stage='invalid-json';
+      await until(()=>!document.getElementById('save-config').disabled);
+      await editJson('{');
+      await until(()=>document.querySelector('.problems li button'));
+      if(!document.getElementById('save-config').disabled)throw Error('INVALID_JSON_SAVE_ENABLED');
+      document.querySelector('.problems li button').click();
+      await until(()=>document.querySelector('.monaco-editor')?.contains(document.activeElement));
+      assertions.push('invalid-json-blocks-save','diagnostic-focuses-editor');
+      stage='valid-json';
+      await editJson('{}');
+      await until(()=>!document.getElementById('save-config').disabled);
+      assertions.push('valid-json-recovers');
+      await click('cancel-new');
+      await until(()=>document.querySelector('dialog[open]'));
+      await click('discard-changes');
+      await until(()=>!document.getElementById('config-name'));
+      assertions.push('dirty-discard-closes-new');
+      document.querySelector(`[data-config-id="${committedId}"]`).click();
+      await until(()=>document.querySelector('[data-save-state="saved"]')&&document.querySelector('[data-current-config]').dataset.currentConfig===committedId);
+      stage='same-object-reload';
+      await editJson('{"draft":true}');
+      await until(()=>document.querySelector('[data-save-state="dirty"]'));
+      document.querySelector(`[data-config-id="${committedId}"]`).click();
+      await until(()=>document.querySelector('dialog[open]'));
+      await click('discard-changes');
+      await until(()=>document.querySelector('[data-save-state="saved"]')&&document.querySelector('[data-editor-ready="true"]')&&!document.querySelector('.view-lines')?.textContent.includes('draft'));
+      assertions.push('same-object-reload-resets-model');
+      stage='unchanged-shortcut';
+      const originalRevision=document.querySelector('[data-revision]').dataset.revision;
+      window.dispatchEvent(new KeyboardEvent('keydown',{key:'s',ctrlKey:true,bubbles:true,cancelable:true}));
+      await sleep(100);
+      if(document.querySelector('[data-revision]').dataset.revision!==originalRevision||!document.getElementById('save-config').disabled)throw Error('UNCHANGED_SAVE');
+      assertions.push('unchanged-shortcut-suppressed','one-item-list');
+      stage='duplicate-name';
+      await click('new-config');
+      setInput(await until(()=>document.getElementById('config-name')),'原生 tracer 🦀');
+      await until(()=>!document.getElementById('save-config').disabled);
+      await click('save-config');
+      await until(()=>document.querySelector('[role="alert"]')?.textContent.includes('当前空间已有同名配置'));
+      if(document.getElementById('config-name').value!=='原生 tracer 🦀'||document.querySelectorAll('[data-config-id]').length!==1)throw Error('CONFLICT_DRAFT_LOST');
+      assertions.push('duplicate-name-preserves-draft');
+      stage='many-items';
+      setInput(document.getElementById('config-name'),'第二个配置');
+      await until(()=>!document.getElementById('save-config').disabled);
+      window.dispatchEvent(new KeyboardEvent('keydown',{key:'s',ctrlKey:true,bubbles:true,cancelable:true}));
+      window.dispatchEvent(new KeyboardEvent('keydown',{key:'s',ctrlKey:true,repeat:true,bubbles:true,cancelable:true}));
+      await until(()=>document.querySelector('[data-save-state="saved"]')&&document.querySelectorAll('[data-config-id]').length===2);
+      assertions.push('many-item-list','keyboard-save');
+      await click('new-config');
+      await until(()=>document.getElementById('cancel-new'));
+      window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+      await until(()=>document.querySelector('dialog[open]'));
+      await click('discard-changes');
+      assertions.push('escape-dirty-guard');
+      document.querySelector(`[data-config-id="${committedId}"]`).click();
+      await until(()=>document.querySelector('[data-save-state="saved"]')&&document.querySelector('[data-current-config]').dataset.currentConfig===committedId);
     }
     const view=document.querySelector('[data-current-config]');
     if(!view?.dataset.currentConfig||!view.dataset.revision)throw Error('MISSING_COMMITTED_ID');
-    await window.__TAURI_INTERNALS__.invoke('native_test_report',{report:{scenario:__SCENARIO__,configId:view.dataset.currentConfig,revisionId:view.dataset.revision,uiSaveActions:__SCENARIO__==='tracer-create'?1:0,bodyText:document.querySelector('[data-body-hash]')?.dataset.bodyHash,passed:true}});
+    await window.__TAURI_INTERNALS__.invoke('native_test_report',{report:{scenario:__SCENARIO__,configId:view.dataset.currentConfig,revisionId:view.dataset.revision,uiSaveActions:__SCENARIO__==='tracer-create'?1:0,bodyText:document.querySelector('[data-body-hash]')?.dataset.bodyHash,assertions,passed:true}});
   } catch(e) {
     const checks={nameValid:document.getElementById('config-name')?.getAttribute('aria-invalid')==='false',validationPending:document.querySelector('.problems')?.textContent.includes('正在校验'),validationFailed:document.querySelector('.problems')?.textContent.includes('未能完成'),editorReady:!!document.querySelector('[data-editor-ready="true"]')};
     checks.rootMounted=!!document.querySelector('.workbench');checks.listPresent=!!document.querySelector('.config-list');checks.readFailed=!!document.querySelector('[role="alert"]');
