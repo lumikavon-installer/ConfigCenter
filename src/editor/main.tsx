@@ -27,7 +27,7 @@ const safeMessages: Record<string,string> = {
   COMMITTED_DIVERGED: '本次提交已保存，但配置随后又有更新。当前草稿仍保留，请重新读取最新版本。',
   CONFIRMED_REJECTION: '已确认本次提交未保存。草稿仍保留，可重新保存配置。',
   VALIDATION_FAILED: '无法准备保存。草稿仍保留，请检查输入后重试。',
-  SECRET_BOUNDARY: '普通编辑器不能提交秘密值或伪造引用。请等待可信秘密录入功能。',
+  SECRET_BOUNDARY: '普通编辑器不能提交秘密值、伪造或移动引用。请检查声明路径，并通过专用窗口录入。',
   UNSUPPORTED: '此操作尚未开放。',
   SECRET_INPUT:'请录入已声明字段的秘密值，或取消本次保存。',
   DRAFT_PLAINTEXT:'此字段已在普通编辑器中出现。请放弃该草稿，并从新建配置的专用秘密入口重新录入；这不会清除此前的暴露。',
@@ -121,6 +121,7 @@ function Workbench() {
   const [editor,setEditor]=useState<monaco.editor.IStandaloneCodeEditor|null>(null),[listOpen,setListOpen]=useState(false);
   const [navOpen,setNavOpen]=useState(false),[queryNotice,setQueryNotice]=useState('');
   const [editorEpoch,setEditorEpoch]=useState(0);
+  const [startupFailure,setStartupFailure]=useState('');
   const [secretPaths,setSecretPaths]=useState(''),[secretUnknown,setSecretUnknown]=useState<SaveRequest|null>(null);
   const [flow,setFlow]=useState<SaveState>({status:'clean',submitted:null,committed:null});
   const flowRef=useRef(flow);
@@ -128,7 +129,7 @@ function Workbench() {
   const uncertain=!!secretUnknown||flow.status==='unknownOutcome'||flow.status==='reading';
   const dialog=useRef<HTMLDialogElement>(null),pendingAction=useRef<(()=>void)|null>(null),returnFocus=useRef<HTMLElement|null>(null),exitAction=useRef<()=>void>(()=>{});
   const inFlight=useRef(false),lastRead=useRef<string|null>(null),saveAction=useRef<()=>Promise<boolean>>(async()=>false);
-  const dirty=!!draftId&&(!selected||name!==selected.name||body!==selected.body);
+  const dirty=!!draftId&&(!selected||name!==selected.name||body!==selected.body||secretPaths.split('\n').some(Boolean));
   const validName=name.trim().length>0&&[...name.trim()].length<=128&&!/[\u0000-\u001f\u007f-\u009f]/u.test(name.trim());
   const canSave=!secretPaths.split('\n').some(Boolean)&&dirty&&validName&&!!space&&!!editor&&!listLoading&&!readLoading&&!saving&&!validating&&!uncertain&&flow.status!=='conflict'&&diagnostics.length===0&&!['OUTCOME_UNKNOWN','OPERATION_REUSED','REVISION_CONFLICT','COMMITTED_DIVERGED'].includes(error?.code??'');
   function confirmAction(action:()=>void){
@@ -151,6 +152,7 @@ function Workbench() {
         const result=await ConfigIpc.outcome(secretUnknown.workspaceId,secretUnknown.configId,secretUnknown.correlationId);
         const receipt=result.outcome,view=result.config;
         if(receipt?.status==='committed'&&receipt.correlationId===secretUnknown.correlationId&&view&&view.configId===secretUnknown.configId&&view.workspaceId===secretUnknown.workspaceId&&receipt.revisionId===view.revisionId&&receipt.bodyHash===view.bodyHash&&receipt.parentRevisionId===secretUnknown.expectedRevision){acceptCommitted(view);setEditorEpoch(x=>x+1);setSecretUnknown(null);setSecretPaths('');transition({type:'reset',dirty:false});}
+        else if(receipt?.status==='committed'&&receipt.correlationId===secretUnknown.correlationId&&receipt.parentRevisionId===secretUnknown.expectedRevision){setSecretUnknown(null);transition({type:'reset',dirty:true});setError({code:'COMMITTED_DIVERGED',message:safeMessages.COMMITTED_DIVERGED});}
         else setError({code:'OUTCOME_UNKNOWN',message:safeMessages.OUTCOME_UNKNOWN});
       }catch{setReadError('body');}finally{setReadLoading(false);}return;
     }
@@ -170,15 +172,15 @@ function Workbench() {
   async function loadList(target?:string) {
     setListLoading(true);setReadError(null);
     try {const all=await ConfigIpc.spaces();setSpaces(all);const current=target||space||all[0]?.id;if(!current)throw Error();setSpace(current);setConfigs(await ConfigIpc.list(current));}
-    catch{setReadError('list');}finally{setListLoading(false);}
+    catch(failure){const safe=safeError(failure);if(safe.code.startsWith('VAULT_')||safe.code==='AUTH_FAILED')setStartupFailure(safe.message);setReadError('list');}finally{setListLoading(false);}
   }
   useEffect(()=>{void loadList();},[]);
   async function read(id:string) {
     if(inFlight.current)return;lastRead.current=id;setReadLoading(true);setReadError(null);
-    try{const value=await ConfigIpc.read(space,id);if(!value)throw Error();setSelected(value);setName(value.name);setBody(value.body);setEditorEpoch(epoch=>epoch+1);setDraftId(value.configId);setError(null);setListOpen(false);setQueryNotice('');transition({type:'reset',dirty:false});}
+    try{const value=await ConfigIpc.read(space,id);if(!value)throw Error();setSelected(value);setName(value.name);setBody(value.body);setEditorEpoch(epoch=>epoch+1);setDraftId(value.configId);setError(null);setListOpen(false);setQueryNotice('');setSecretPaths('');setSecretUnknown(null);transition({type:'reset',dirty:false});}
     catch{setReadError('body');}finally{setReadLoading(false);}
   }
-  function newConfig(){if(inFlight.current)return;setSelected(null);setDraftId(id());setName('');setBody('{}');setError(null);setListOpen(false);setQueryNotice('');transition({type:'reset',dirty:true});}
+  function newConfig(){if(inFlight.current)return;setSelected(null);setDraftId(id());setName('');setBody('{}');setError(null);setListOpen(false);setQueryNotice('');setSecretPaths('');setSecretUnknown(null);transition({type:'reset',dirty:true});}
   async function save():Promise<boolean> {
     if(!canSave||inFlight.current)return false;
     const request:SaveRequest={workspaceId:space,configId:draftId!,name,format:'json',body,expectedRevision:selected?.revisionId??null,correlationId:id()};
@@ -217,7 +219,7 @@ function Workbench() {
     </aside>
     <main data-current-config={selected?.configId??''} data-revision={selected?.revisionId??''} data-body-hash={selected?.bodyHash??''} data-save-state={saving?'saving':uncertain?'unknown':dirty?'dirty':selected?'saved':'empty'}>
       <button id="open-list" className="open-list" onClick={()=>setListOpen(true)}>选择配置</button>
-      {readError&&<div role="alert" className="error"><p>{readFailure}</p><button onClick={()=>readError==='list'?void loadList():error?.code==='OUTCOME_UNKNOWN'?void queryOutcome():lastRead.current&&confirmAction(()=>void read(lastRead.current!))}>{readError==='list'?'重新读取配置列表':'重新读取配置正文'}</button></div>}
+      {readError&&<div role="alert" className="error"><p>{startupFailure||readFailure}</p><button onClick={()=>readError==='list'?void loadList():error?.code==='OUTCOME_UNKNOWN'?void queryOutcome():lastRead.current&&confirmAction(()=>void read(lastRead.current!))}>{readError==='list'?'重新读取配置列表':'重新读取配置正文'}</button></div>}
       {readLoading&&<p>正在读取正文…</p>}
       {!draftId?<div className="unselected">选择一个配置，或新建 JSON 配置。</div>:<>
         <header className="editor-header"><h2>{selected?.name||'新建 JSON 配置'}</h2><p>{spaces.find(s=>s.id===space)?.name} · JSON</p>
@@ -230,7 +232,7 @@ function Workbench() {
           <div className="toolbar"><button disabled={saving||!editor} onClick={()=>void editor?.getAction('configcenter.validate')?.run()}>校验 JSON</button><button id="save-config" className="primary" disabled={!canSave} aria-busy={saving} onClick={()=>void save()}>{saving?'正在保存…':selected?'保存更改':'创建配置'}</button></div>
           {!selected&&<button id="cancel-new" disabled={saving} onClick={cancelNew}>取消新建配置</button>}
         </header>
-        {error&&<div className="error" role="alert"><p>{error.message}</p>{['REVISION_CONFLICT','COMMITTED_DIVERGED'].includes(error.code)?<button disabled={readLoading} onClick={()=>confirmAction(()=>void read(draftId!))}>重新读取最新版本</button>:['OUTCOME_UNKNOWN','OPERATION_REUSED'].includes(error.code)?<button disabled={readLoading} onClick={()=>void queryOutcome()}>查询保存结果</button>:<button disabled={!canSave} onClick={()=>void save()}>重新保存配置</button>}</div>}
+        {error&&<div className="error" role="alert"><p>{error.message}</p>{['REVISION_CONFLICT','COMMITTED_DIVERGED'].includes(error.code)?<button disabled={readLoading} onClick={()=>confirmAction(()=>void read(draftId!))}>重新读取最新版本</button>:['OUTCOME_UNKNOWN','OPERATION_REUSED'].includes(error.code)?<button disabled={readLoading} onClick={()=>void queryOutcome()}>查询保存结果</button>:secretPaths?<button disabled={saving||readLoading||uncertain||!validName} onClick={()=>void beginSecret()}>重新录入秘密</button>:<button disabled={!canSave} onClick={()=>void save()}>重新保存配置</button>}</div>}
         {queryNotice&&<p role="status">{queryNotice}</p>}
         <JsonEditor key={`${draftId}-${editorEpoch}`} modelId={draftId} value={body} frozen={saving||readLoading||uncertain} onChange={setBody} onDiagnostics={(items,pending)=>{setDiagnostics(items);setValidating(pending);}} onReady={setEditor}/>
         <p className="keyboard-help">Tab 移动焦点；Ctrl+M 切换编辑器 Tab 模式。</p>

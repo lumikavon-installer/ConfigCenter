@@ -8,7 +8,7 @@ impl Drop for OwnedChild {fn drop(&mut self){if self.0.try_wait().ok().flatten()
 fn request(space:&str,id:&str,body:&str)->SaveRequest {SaveRequest{workspace_id:space.into(),config_id:id.into(),name:"original".into(),format:"json".into(),body:body.into(),expected_revision:None,correlation_id:new_id().unwrap()}}
 async fn pool(path:&Path)->SqlitePool{sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(path)).await.unwrap()}
 #[derive(Debug,PartialEq)]
-struct Snapshot {configs:Vec<(String,String,String)>,revisions:Vec<(String,String,Option<String>,String,String)>,receipts:Vec<(String,String,Option<String>,String)>}
+struct Snapshot {configs:Vec<(String,String,String)>,revisions:Vec<(String,String,Option<String>,String,String)>,receipts:Vec<(String,String,Option<String>,String)>,keysets:Vec<(String,String,Vec<u8>,Vec<u8>)>,ciphertexts:Vec<(String,String,String,Vec<u8>,Vec<u8>)>,bindings:Vec<(String,String,String)>}
 async fn snapshot(path:&Path)->Snapshot {
     let pool=pool(path).await;
     let integrity:String=sqlx::query_scalar("PRAGMA integrity_check").fetch_one(&pool).await.unwrap();assert_eq!(integrity,"ok");
@@ -18,6 +18,9 @@ async fn snapshot(path:&Path)->Snapshot {
         configs:sqlx::query_as("SELECT id,name,current_revision_id FROM configs ORDER BY id").fetch_all(&pool).await.unwrap(),
         revisions:sqlx::query_as("SELECT id,config_id,parent_revision_id,body,body_hash FROM config_revisions ORDER BY id").fetch_all(&pool).await.unwrap(),
         receipts:sqlx::query_as("SELECT config_id,revision_id,parent_revision_id,body_hash FROM audit_events ORDER BY revision_id").fetch_all(&pool).await.unwrap(),
+        keysets:sqlx::query_as("SELECT id,workspace_id,nonce,wrapped_dek FROM keysets ORDER BY id").fetch_all(&pool).await.unwrap(),
+        ciphertexts:sqlx::query_as("SELECT id,config_id,field_path,nonce,ciphertext FROM secret_ciphertexts ORDER BY id").fetch_all(&pool).await.unwrap(),
+        bindings:sqlx::query_as("SELECT config_id,field_path,secret_id FROM secret_bindings ORDER BY config_id,field_path").fetch_all(&pool).await.unwrap(),
     };
     pool.close().await;result
 }
@@ -93,4 +96,34 @@ async fn real_busy_lock_rejects_then_recovers_without_a_partial_revision(){
     req.correlation_id=new_id().unwrap();assert_eq!(service.update_config(req).await.unwrap().body,"[9]");
     service.close().await;let result=snapshot(&path).await;assert_eq!(result.revisions.len(),2);assert_eq!(result.receipts.len(),2);
     println!("CRASH_EVIDENCE:{}",serde_json::json!({"kind":"busy","cases":1,"provenance":"actual SQLite BEGIN IMMEDIATE competing lock"}));
+}
+
+#[tokio::test]
+async fn secret_boundaries_preserve_native_root_nonce_ledger_and_atomic_business_state(){
+    use configcenter::{secrets::SecretRequestService,vault::{WindowsTestVault,VaultPort,RootProvisioner}};
+    let batch=Instant::now();let mut cases=0;
+    for action in ["secret-create","secret-update"]{for mode in ["error","hold"]{for point in ["after_root","after_nonce_reservation","after_keyset","before_write","after_config","after_ciphertext","after_binding","after_revision","after_audit","before_commit","after_commit"]{
+        let(path,space,id)=fixture().await;let old=snapshot(&path).await;
+        let db=pool(&path).await;let dataset:String=sqlx::query_scalar("SELECT id FROM dataset_identity").fetch_one(&db).await.unwrap();db.close().await;
+        let vault=std::sync::Arc::new(WindowsTestVault::new(&dataset).unwrap());
+        struct Cleanup(std::sync::Arc<WindowsTestVault>);impl Drop for Cleanup{fn drop(&mut self){let _=self.0.cleanup();}}
+        let _cleanup=Cleanup(vault.clone());
+        let target=if action=="secret-create"{new_id().unwrap()}else{id};
+        run_child(&path,action,&target,point,mode);
+        let after=snapshot(&path).await;
+        if point!="after_commit"{assert_eq!(after,old,"partial secret business state at {action}/{mode}/{point}");}
+        else{assert_eq!(after.keysets.len(),1);assert_eq!(after.ciphertexts.len(),1);assert_eq!(after.bindings.len(),1);assert_eq!(after.revisions.len(),old.revisions.len()+1);assert_eq!(after.receipts.len(),old.receipts.len()+1);assert!(after.revisions.contains(&old.revisions[0]));}
+        let root_before=vault.read("").unwrap();assert_eq!(root_before.len(),32);
+        let provisioner=RootProvisioner::new(vault.clone(),"owned test adapter".into());let reused=provisioner.load(point=="after_commit").await.unwrap();assert!(reused.bytes().as_slice()==root_before.as_slice());
+        let core=ConfigService::open(&path).await.unwrap();SecretRequestService::new(core.clone(),vault.clone()).authenticate_stored().await.unwrap();
+        if point=="after_commit"{let view=core.read_config(&space,&target).await.unwrap().unwrap();assert!(view.body.contains("$configcenter.secretRef"));assert_eq!(view.body_hash,content_hash(&view.body));}
+        core.close().await;
+        let db=pool(&path).await;let reservations:i64=sqlx::query_scalar("SELECT count(*) FROM crypto_nonce_reservations").fetch_one(&db).await.unwrap();
+        assert_eq!(reservations,if point=="after_root"{0}else if point=="after_nonce_reservation"{1}else{2});
+        let domains:i64=sqlx::query_scalar("SELECT count(*) FROM keysets k JOIN crypto_nonce_reservations n ON n.id=k.reservation_id WHERE n.key_domain!=k.dataset_id||':root:1' OR n.purpose!='workspace-dek-wrap' OR n.nonce!=k.nonce").fetch_one(&db).await.unwrap();assert_eq!(domains,0);db.close().await;
+        for suffix in ["","-wal","-shm"]{if let Ok(bytes)=std::fs::read(format!("{}{suffix}",path.display())){assert!(!bytes.windows(b"CC_CRASH_CANARY_".len()).any(|v|v==b"CC_CRASH_CANARY_"));}}
+        vault.cleanup().unwrap();cases+=1;
+    }}}
+    assert_eq!(cases,44);assert!(batch.elapsed()<Duration::from_secs(60));
+    println!("CRASH_EVIDENCE:{}",serde_json::json!({"kind":"secret-boundaries","cases":cases,"processKills":22,"injectedFailures":22,"nativeRootReuse":true,"canaryScan":true,"elapsedMs":batch.elapsed().as_millis()}));
 }

@@ -28,12 +28,12 @@ fn db_error(error:sqlx::Error)->SafeError {
     }
     SafeError::new("DISK_WRITE_FAILED")
 }
-pub struct SqliteRepository { pool:SqlitePool, pub dataset_id:String }
+pub struct SqliteRepository { pool:SqlitePool, pub dataset_id:String,nonce_source:std::sync::Arc<dyn crate::crypto::NonceSource> }
 pub(crate) struct StoredKeyset {pub id:String,pub nonce:[u8;12],pub wrapped:Vec<u8>}
 pub(crate) struct StoredField {pub workspace:String,pub config:String,pub path:String,pub keyset:String,pub generation:u64,pub nonce:[u8;12],pub ciphertext:Vec<u8>}
 // Environment-controlled fault seams exist only in explicitly built test binaries.
 // Production saves never consult test environment variables.
-async fn fault_point(_point:&str)->Result<(),SafeError>{
+pub(crate) async fn fault_point(_point:&str)->Result<(),SafeError>{
     #[cfg(feature="native-test")]
     if std::env::var("CONFIGCENTER_FAULT_POINT").as_deref()==Ok(_point){
         static FIRED:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
@@ -82,7 +82,7 @@ impl SqliteRepository {
     pub(crate) async fn reserve_nonce(&self,domain:crate::crypto::NonceDomain)->Result<crate::crypto::ReservedNonce,SafeError>{
         if !matches!(domain.purpose.as_str(),crate::crypto::WRAP|crate::crypto::FIELD)||domain.key.len()>128{return Err(SafeError::new("VALIDATION_FAILED"));}
         for _ in 0..3 {
-            let mut bytes=[0u8;12];getrandom::fill(&mut bytes).map_err(|_|SafeError::new("RNG_ERROR"))?;
+            let mut bytes=[0u8;12];self.nonce_source.fill(&mut bytes)?;
             let id=new_id()?;
             match sqlx::query("INSERT INTO crypto_nonce_reservations(id,key_domain,purpose,nonce) VALUES(?,?,?,?)").bind(&id).bind(&domain.key).bind(&domain.purpose).bind(bytes.as_slice()).execute(&self.pool).await {
                 Ok(_)=>{fault_point("after_nonce_reservation").await?;return Ok(crate::crypto::ReservedNonce{id,domain,bytes});},
@@ -93,17 +93,23 @@ impl SqliteRepository {
         Err(SafeError::new("RNG_ERROR"))
     }
     pub async fn open_checked(path:&Path)->Result<Self,SafeError>{
+        Self::open_with_nonce_source(path,std::sync::Arc::new(crate::crypto::SystemNonceSource)).await
+    }
+    pub(crate) async fn open_with_nonce_source(path:&Path,nonce_source:std::sync::Arc<dyn crate::crypto::NonceSource>)->Result<Self,SafeError>{
         if !path.is_absolute()||path.to_string_lossy().starts_with("\\\\"){return Err(SafeError::new("ACCESS_DENIED"));}
         std::fs::create_dir_all(path.parent().ok_or_else(||SafeError::new("ACCESS_DENIED"))?).map_err(|_|SafeError::new("DISK_WRITE_FAILED"))?;
         let options=SqliteConnectOptions::new().filename(path).create_if_missing(true).journal_mode(SqliteJournalMode::Wal).synchronous(SqliteSynchronous::Full).foreign_keys(true).busy_timeout(Duration::from_millis(5000)).disable_statement_logging();
         let pool=SqlitePoolOptions::new().max_connections(4).after_connect(|connection,_|Box::pin(async move{inspect(connection).await?;Ok(())})).connect_with(options).await.map_err(db_error)?;
         sqlx::migrate!("./migrations").run(&pool).await.map_err(|_|SafeError::new("STORAGE_CORRUPT"))?;
+        let foreign:i64=sqlx::query_scalar("SELECT count(*) FROM pragma_foreign_key_check").fetch_one(&pool).await.map_err(db_error)?;
+        let integrity:String=sqlx::query_scalar("PRAGMA quick_check").fetch_one(&pool).await.map_err(db_error)?;
+        if foreign!=0||integrity!="ok"{pool.close().await;return Err(SafeError::new("STORAGE_CORRUPT"));}
         let mut tx=pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_error)?;
         sqlx::query("INSERT OR IGNORE INTO dataset_identity(singleton,id,schema_version) VALUES(1,?,1)").bind(new_id()?).execute(&mut *tx).await.map_err(db_error)?;
         let count:i64=sqlx::query_scalar("SELECT count(*) FROM workspaces").fetch_one(&mut *tx).await.map_err(db_error)?;
         if count==0{sqlx::query("INSERT INTO workspaces(id,name) VALUES(?,'本地空间')").bind(new_id()?).execute(&mut *tx).await.map_err(db_error)?;}
         let dataset_id=sqlx::query_scalar("SELECT id FROM dataset_identity WHERE singleton=1 AND schema_version=1").fetch_one(&mut *tx).await.map_err(db_error)?;
-        tx.commit().await.map_err(db_error)?;Ok(Self{pool,dataset_id})
+        tx.commit().await.map_err(db_error)?;Ok(Self{pool,dataset_id,nonce_source})
     }
     pub async fn list_workspaces(&self)->Result<Vec<Workspace>,SafeError>{
         sqlx::query("SELECT id,name FROM workspaces ORDER BY name COLLATE BINARY").fetch_all(&self.pool).await.map_err(db_error)?.into_iter().map(|r|Ok(Workspace{id:r.try_get("id").map_err(db_error)?,name:r.try_get("name").map_err(db_error)?})).collect()
@@ -146,6 +152,7 @@ impl SqliteRepository {
             if validity.status!=crate::secrets::RequestStatus::Preparing||validity.created.elapsed()>=Duration::from_secs(300)||validity.epoch!=prepared.epoch.load(std::sync::atomic::Ordering::SeqCst){return Err(SafeError::new("SECRET_STALE"));}
             let winner:Option<String>=sqlx::query_scalar("SELECT id FROM keysets WHERE workspace_id=?").bind(&request.workspace_id).fetch_optional(&mut *tx).await.map_err(db_error)?;
             if winner.as_ref().is_some_and(|id|id!=&prepared.keyset){return Err(SafeError::new("KEYSET_RACE"));}
+            if validity.created.elapsed()>=Duration::from_secs(300)||validity.epoch!=prepared.epoch.load(std::sync::atomic::Ordering::SeqCst){return Err(SafeError::new("SECRET_STALE"));}
             validity.status=crate::secrets::RequestStatus::Committing;
             if let Some(wrap)=&prepared.wrap {
                 if winner.is_some(){return Err(SafeError::new("KEYSET_RACE"));}
@@ -182,6 +189,9 @@ impl SqliteRepository {
         let created_at=sqlx::query_scalar("SELECT created_at FROM configs WHERE id=?").bind(&request.config_id).fetch_one(&mut *tx).await.map_err(db_error)?;
         // Construct response before commit; no fallible read after a known committed write.
         fault_point("before_commit").await?;
+        if let (Some(prepared),Some(validity))=(&prepared,&validity){
+            if validity.status!=crate::secrets::RequestStatus::Committing||validity.created.elapsed()>=Duration::from_secs(300)||validity.epoch!=prepared.epoch.load(std::sync::atomic::Ordering::SeqCst){return Err(SafeError::new("SECRET_STALE"));}
+        }
         Ok(ConfigView{dataset_id:self.dataset_id.clone(),workspace_id:request.workspace_id,config_id:request.config_id,name:request.name,format:request.format,body:request.body,revision_id:revision,parent_revision_id:parent,body_hash:hash,created_at:Some(created_at)})
         }.await;
         match result {

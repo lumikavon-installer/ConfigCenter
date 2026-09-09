@@ -1,4 +1,4 @@
-param([ValidateSet('tracer','editor','conflict','outcomes','crash','secrets')][string]$Scenario='tracer',[switch]$NoBuild)
+param([ValidateSet('tracer','editor','conflict','outcomes','crash','secrets','secret-states')][string]$Scenario='tracer',[switch]$NoBuild)
 $ErrorActionPreference='Stop'
 $taskRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 Set-Location -LiteralPath $taskRoot
@@ -45,9 +45,9 @@ if($Scenario -eq 'crash'){
     $output=& $build.crashTest --nocapture --test-threads=1
     if($LASTEXITCODE -ne 0){throw 'Crash test failed'}
     $evidence=@($output | Where-Object { $_.Contains('CRASH_EVIDENCE:') } | ForEach-Object { $_.Substring($_.IndexOf('CRASH_EVIDENCE:')+15) | ConvertFrom-Json })
-    if($evidence.Count -ne 3 -or ($evidence | Where-Object kind -eq 'boundaries').cases -ne 28 -or ($evidence | Where-Object kind -eq 'cancellation').cases -ne 4 -or ($evidence | Where-Object kind -eq 'busy').cases -ne 1){throw 'Missing crash coverage evidence'}
+    if($evidence.Count -ne 4 -or ($evidence | Where-Object kind -eq 'boundaries').cases -ne 28 -or ($evidence | Where-Object kind -eq 'secret-boundaries').cases -ne 44 -or ($evidence | Where-Object kind -eq 'cancellation').cases -ne 4 -or ($evidence | Where-Object kind -eq 'busy').cases -ne 1){throw 'Missing crash coverage evidence'}
     @{scenario='crash';passed=$true;build=$build;evidence=$evidence;powerLossProof=$false;timestamp=[DateTime]::UtcNow.ToString('o')} | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $artifactRoot 'crash.json') -Encoding UTF8
-    Write-Output 'PASS native crash (28 boundary cases, 4 cancellation cases, 1 real busy lock)'
+    Write-Output 'PASS native crash (28 ordinary + 44 secret boundary cases, 4 cancellation cases, 1 real busy lock)'
     return
 }
 $runRoot=Join-Path $artifactRoot ([Guid]::NewGuid().ToString('N'))
@@ -77,9 +77,18 @@ $first=Invoke-OwnedNative 'tracer-create'
 $second=Invoke-OwnedNative 'tracer-reopen'
 if($first.uiSaveActions -ne 1 -or $first.pid -eq $second.pid -or $first.configId -ne $second.configId -or $first.revisionId -ne $second.revisionId -or $first.bodyHash -ne $second.bodyHash){throw 'UI save/reopen identity mismatch'}
 $runs=@($first,$second)
-if($Scenario -eq 'secrets'){
-    $saved=Invoke-OwnedNative 'secrets'
-    foreach($assertion in @('main-cannot-claim-submit-cancel','metadata-begin-allowed','trusted-save-committed','ordinary-dom-no-canary')){if($saved.uiAssertions -notcontains $assertion){throw "Missing secret assertion: $assertion"}}
+if($Scenario -in @('secrets','secret-states')){
+    if($Scenario -eq 'secret-states'){
+        foreach($failure in @('locked','denied','unavailable','cancelled')){
+            $fault=Invoke-OwnedNative "secret-failure-$failure"
+            if($fault.vaultProvenance -ne 'port-injection' -or !$fault.canaryScan){throw 'Missing explicit fault provenance or canary evidence'}
+            foreach($assertion in @('safe-vault-error-copy','failure-retains-nonsecret-draft','fresh-entry-required','ordinary-dom-no-canary')){if($fault.uiAssertions -notcontains $assertion){throw "Missing vault state assertion: $assertion"}}
+            $runs+=$fault
+        }
+    }
+    $saved=Invoke-OwnedNative $Scenario
+    $required=if($Scenario -eq 'secrets'){@('main-cannot-claim-submit-cancel','metadata-begin-allowed','trusted-save-committed','ordinary-dom-no-canary')}else{@('zero-fields-no-window','one-field-cancel-retains-draft','many-fields-atomic-save','masked-empty-focus-scroll-keyboard')}
+    foreach($assertion in $required){if($saved.uiAssertions -notcontains $assertion){throw "Missing secret assertion: $assertion"}}
     if(!$saved.trustedSubmit -or !$saved.canaryScan){throw 'Missing native secret submission/canary proof'}
     $reopened=Invoke-OwnedNative 'secrets-reopen'
     if(!$reopened.authenticated -or $saved.pid -eq $reopened.pid -or $saved.revisionId -ne $reopened.revisionId -or $saved.bodyHash -ne $reopened.bodyHash){throw 'Missing native authenticated reopen'}

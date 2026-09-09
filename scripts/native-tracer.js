@@ -96,6 +96,31 @@
       if(document.body.textContent.includes('CC_NATIVE_CANARY_'))throw Error('MAIN_CANARY_LEAK');
       assertions.push('metadata-begin-allowed','trusted-save-committed','ordinary-dom-no-canary');
     }
+    if(__SCENARIO__.startsWith('secret-failure-')){
+      stage='secret-error-state';
+      const base=document.querySelector('[data-revision]').dataset.revision;
+      const paths=document.getElementById('secret-paths');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(paths,'/credential');paths.dispatchEvent(new Event('input',{bubbles:true}));
+      await until(()=>!document.getElementById('declare-secret').disabled);await click('declare-secret');
+      const expected={locked:'系统密钥存储已锁定',denied:'系统拒绝访问密钥存储',unavailable:'系统密钥存储不可用',cancelled:'已取消系统密钥访问'}[__SCENARIO__.slice('secret-failure-'.length)];
+      await until(()=>document.querySelector('[role=alert]')?.textContent.includes(expected));
+      if(document.querySelector('[data-revision]').dataset.revision!==base||paths.value!=='/credential'||document.body.textContent.includes('CC_NATIVE_CANARY_'))throw Error('SECRET_FAILURE_LOST_DRAFT_OR_LEAKED');
+      if(![...document.querySelectorAll('button')].some(button=>button.textContent==='重新录入秘密'&&!button.disabled))throw Error('NO_FRESH_ENTRY_ACTION');
+      assertions.push('safe-vault-error-copy','failure-retains-nonsecret-draft','fresh-entry-required','ordinary-dom-no-canary');
+    }
+    if(__SCENARIO__==='secret-states'){
+      stage='secret-states';
+      if(!document.getElementById('declare-secret').disabled)throw Error('ZERO_FIELDS_OPENED');
+      assertions.push('zero-fields-no-window');
+      const paths=document.getElementById('secret-paths');
+      const declare=async value=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(paths,value);paths.dispatchEvent(new Event('input',{bubbles:true}));await until(()=>!document.getElementById('declare-secret').disabled);await click('declare-secret');};
+      const base=document.querySelector('[data-revision]').dataset.revision;
+      await declare('/credential');await until(()=>document.querySelector('[role=alert]')?.textContent.includes('已取消秘密录入'));
+      if(document.querySelector('[data-revision]').dataset.revision!==base||paths.value!=='/credential')throw Error('CANCEL_CHANGED_DRAFT');
+      assertions.push('one-field-cancel-retains-draft');
+      await declare(Array.from({length:64},(_,index)=>index===63?'/'+('长路径'.repeat(60)):`/field${index}`).join('\n'));
+      await until(()=>document.querySelector('[data-save-state="saved"]')&&document.querySelector('[data-revision]').dataset.revision!==base);
+      assertions.push('many-fields-atomic-save','masked-empty-focus-scroll-keyboard');
+    }
     if(__SCENARIO__==='conflict'||__SCENARIO__==='conflict-peer'){
       stage='two-window-conflict';
       const view=document.querySelector('[data-current-config]');

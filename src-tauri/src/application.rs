@@ -19,7 +19,11 @@ pub struct ConfigService {
 }
 impl ConfigService {
     pub async fn open(path:&Path)->Result<Self,SafeError>{
-        let repository=Arc::new(SqliteRepository::open_checked(path).await?);
+        Self::open_with_nonce_source(path,Arc::new(crate::crypto::SystemNonceSource)).await
+    }
+    // Rust port injection for deterministic tests; no IPC/config/environment path selects it.
+    pub async fn open_with_nonce_source(path:&Path,nonce_source:Arc<dyn crate::crypto::NonceSource>)->Result<Self,SafeError>{
+        let repository=Arc::new(SqliteRepository::open_with_nonce_source(path,nonce_source).await?);
         let (sender,mut receiver)=mpsc::channel(64);let writer=repository.clone();
         tokio::spawn(async move {
             while let Some(command)=receiver.recv().await {
@@ -93,13 +97,13 @@ impl ConfigService {
     pub fn dataset_id(&self)->&str{&self.repository.dataset_id}
     pub(crate) async fn claim_secret_operation(&self,request:&SaveRequest)->Result<(),SafeError>{
         let deadline=Instant::now()+Duration::from_secs(10);let(response,result)=oneshot::channel();
-        {let guard=self.sender.lock().await;let sender=guard.as_ref().ok_or_else(||SafeError::new("CLOSED"))?;
+        {let guard=tokio::time::timeout_at(tokio::time::Instant::from_std(deadline),self.sender.lock()).await.map_err(|_|SafeError::new("DB_BUSY"))?;let sender=guard.as_ref().ok_or_else(||SafeError::new("CLOSED"))?;
         tokio::time::timeout_at(tokio::time::Instant::from_std(deadline),sender.send(WriteCommand::Claim((request.workspace_id.clone(),request.config_id.clone(),request.correlation_id.clone()),deadline,response))).await.map_err(|_|SafeError::new("DB_BUSY"))?.map_err(|_|SafeError::new("CLOSED"))?;}
         result.await.map_err(|_|SafeError::new("OUTCOME_UNKNOWN"))?
     }
     pub(crate) async fn save_secrets(&self,request:SaveRequest,prepared:crate::secrets::PreparedSecrets)->Result<ConfigView,SafeError>{
         let deadline=Instant::now()+Duration::from_secs(10);let(response,result)=oneshot::channel();
-        {let guard=self.sender.lock().await;let sender=guard.as_ref().ok_or_else(||SafeError::new("CLOSED"))?;
+        {let guard=tokio::time::timeout_at(tokio::time::Instant::from_std(deadline),self.sender.lock()).await.map_err(|_|SafeError::new("DB_BUSY"))?;let sender=guard.as_ref().ok_or_else(||SafeError::new("CLOSED"))?;
         tokio::time::timeout_at(tokio::time::Instant::from_std(deadline),sender.send(WriteCommand::Secret(request,prepared,deadline,response))).await.map_err(|_|SafeError::new("DB_BUSY"))?.map_err(|_|SafeError::new("CLOSED"))?;}
         result.await.map_err(|_|SafeError::new("OUTCOME_UNKNOWN"))?
     }

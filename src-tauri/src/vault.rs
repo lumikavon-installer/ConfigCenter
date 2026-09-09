@@ -26,6 +26,26 @@ pub trait VaultPort:Send+Sync {
     fn write(&self,target:&str,blob:&[u8])->Result<(),VaultError>;
 }
 pub struct WindowsCredentialVault;
+#[cfg(feature="native-test")]
+pub struct FaultVault(pub VaultError);
+#[cfg(feature="native-test")]
+impl VaultPort for FaultVault {
+    fn read(&self,_:&str)->Result<Zeroizing<Vec<u8>>,VaultError>{Err(self.0)}
+    fn write(&self,_:&str,_:&[u8])->Result<(),VaultError>{Err(self.0)}
+}
+/// Explicit native-test namespace. Never included in default production builds.
+#[cfg(feature="native-test")]
+pub struct WindowsTestVault {target:String}
+#[cfg(feature="native-test")]
+impl WindowsTestVault {
+    pub fn new(dataset:&str)->Result<Self,SafeError>{if !crate::domain::valid_id(dataset){return Err(SafeError::new("ACCESS_DENIED"));}Ok(Self{target:format!("xyz.131494.configcenter/test/{dataset}")})}
+    pub fn cleanup(&self)->Result<(),VaultError>{WindowsCredentialVault.delete_owned(&self.target)}
+}
+#[cfg(feature="native-test")]
+impl VaultPort for WindowsTestVault {
+    fn read(&self,_:&str)->Result<Zeroizing<Vec<u8>>,VaultError>{WindowsCredentialVault.read(&self.target)}
+    fn write(&self,_:&str,value:&[u8])->Result<(),VaultError>{WindowsCredentialVault.write(&self.target,value)}
+}
 fn wide(target:&str)->Result<Vec<u16>,VaultError>{
     if target.is_empty()||target.contains('\0')||target.encode_utf16().count()>256{return Err(VaultError::Malformed);}
     Ok(target.encode_utf16().chain(Some(0)).collect())

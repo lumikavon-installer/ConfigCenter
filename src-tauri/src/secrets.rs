@@ -16,6 +16,48 @@ fn tokens(path:&str)->Result<Vec<String>,SafeError>{
         Ok(value)
     }).collect()
 }
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+    use crate::vault::VaultError;
+    struct ExistingVault;
+    impl VaultPort for ExistingVault{
+        fn read(&self,_:&str)->Result<zeroize::Zeroizing<Vec<u8>>,VaultError>{Ok(zeroize::Zeroizing::new(vec![3;32]))}
+        fn write(&self,_:&str,_:&[u8])->Result<(),VaultError>{panic!("valid orphan must not be overwritten")}
+    }
+    struct PausedNonce{calls:std::sync::atomic::AtomicUsize,entered:std::sync::mpsc::Sender<()>,release:std::sync::Mutex<std::sync::mpsc::Receiver<()>>}
+    impl NonceSource for PausedNonce{
+        fn fill(&self,nonce:&mut[u8;12])->Result<(),SafeError>{
+            if self.calls.fetch_add(1,Ordering::SeqCst)==1{self.entered.send(()).unwrap();self.release.lock().unwrap().recv_timeout(Duration::from_secs(10)).unwrap();}
+            SystemNonceSource.fill(nonce)
+        }
+    }
+    #[tokio::test(flavor="multi_thread",worker_threads=4)]
+    async fn cancel_epoch_and_expiry_rechecked_after_crypto_before_business_commit(){
+        for race in ["cancel","epoch","expiry"]{
+            let directory=std::env::temp_dir().join(format!("configcenter-secret-race-{}",new_id().unwrap()));let path=directory.join("store.sqlite");
+            let(entered,notice)=std::sync::mpsc::channel();let(release,waiter)=std::sync::mpsc::channel();
+            let core=ConfigService::open_with_nonce_source(&path,Arc::new(PausedNonce{calls:std::sync::atomic::AtomicUsize::new(0),entered,release:std::sync::Mutex::new(waiter)})).await.unwrap();
+            let secrets=SecretRequestService::new(core.clone(),Arc::new(ExistingVault));
+            let request=SaveRequest{workspace_id:core.list_workspaces().await.unwrap()[0].id.clone(),config_id:new_id().unwrap(),name:"race".into(),format:"json".into(),body:"{}".into(),expected_revision:None,correlation_id:new_id().unwrap()};
+            let handle=secrets.begin(Declaration{request:request.clone(),fields:vec!["/credential".into()]},1).await.unwrap();secrets.claim(&handle,1).await.unwrap();
+            let owned=secrets.clone();let submitted=handle.clone();let task=tokio::spawn(async move{owned.submit(PrivateInput{handle:submitted,values:vec!["canary-private".into()]},1).await});
+            tokio::task::spawn_blocking(move||notice.recv_timeout(Duration::from_secs(10)).unwrap()).await.unwrap();
+            match race {
+                "cancel"=>secrets.cancel(&handle,1).await.unwrap(),
+                "epoch"=>{secrets.epoch.fetch_add(1,Ordering::SeqCst);},
+                _=>{let sessions=secrets.sessions.lock().await;let session=sessions.get(&handle).unwrap();session.validity.lock().await.created=Instant::now()-Duration::from_secs(301);},
+            }
+            release.send(()).unwrap();let result=task.await.unwrap();assert!(matches!(result,Err(error) if error.code=="SECRET_STALE"));
+            assert!(core.read_config(&request.workspace_id,&request.config_id).await.unwrap().is_none());
+            let db=sqlx::SqlitePool::connect(&format!("sqlite:{}",path.display())).await.unwrap();
+            assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM crypto_nonce_reservations").fetch_one(&db).await.unwrap(),2);
+            assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM keysets").fetch_one(&db).await.unwrap(),0);db.close().await;
+            core.close().await;std::fs::remove_dir_all(directory).unwrap();
+        }
+    }
+}
 fn array_index(value:&str)->Result<usize,SafeError>{
     if value.is_empty()||(value.len()>1&&value.starts_with('0'))||!value.bytes().all(|c|c.is_ascii_digit()){return Err(boundary());}
     value.parse().map_err(|_|boundary())
@@ -23,9 +65,10 @@ fn array_index(value:&str)->Result<usize,SafeError>{
 pub fn canonical_declarations(body:&str,paths:&[String])->Result<Vec<String>,SafeError>{
     validate_reference_json(body)?;
     if paths.is_empty()||paths.len()>64{return Err(boundary());}
-    let tree:Value=serde_json::from_str(body).map_err(|_|boundary())?;
-    let mut result=Vec::new();let mut seen=HashSet::new();
+    let mut tree:Value=serde_json::from_str(body).map_err(|_|boundary())?;
+    let mut result=Vec::new();let mut seen=HashSet::new();let mut original=HashSet::new();
     for path in paths {
+        if !original.insert(path){return Err(boundary());}
         let mut parts=tokens(path)?;let last=parts.pop().ok_or_else(boundary)?;
         let parent_path=parts.iter().map(|s|format!("/{}",escape(s))).collect::<String>();
         let parent=tree.pointer(&parent_path).ok_or_else(boundary)?;
@@ -36,6 +79,7 @@ pub fn canonical_declarations(body:&str,paths:&[String])->Result<Vec<String>,Saf
         };
         let canonical=format!("{parent_path}/{}",escape(&last));
         if !seen.insert(canonical.clone())||result.iter().any(|old:&String|old.starts_with(&(canonical.clone()+"/"))||canonical.starts_with(&(old.clone()+"/"))){return Err(boundary());}
+        insert_reference(&mut tree,&canonical,Value::Null)?;
         result.push(canonical);
     }
     Ok(result)
@@ -78,7 +122,8 @@ pub(crate) struct Validity {pub status:RequestStatus,pub created:Instant,pub epo
 pub(crate) struct Session {request:SaveRequest,fields:Vec<String>,owner:u64,claimed:bool,validity:Arc<Mutex<Validity>>}
 pub(crate) struct PreparedField {pub reference:SecretRef,pub envelope:AeadEnvelope}
 pub(crate) struct PreparedSecrets {pub keyset:String,pub wrap:Option<AeadEnvelope>,pub fields:Vec<PreparedField>,pub validity:Arc<Mutex<Validity>>,pub epoch:Arc<AtomicU64>}
-pub struct SecretRequestService {core:ConfigService,root:RootProvisioner,sessions:Mutex<HashMap<String,Session>>,epoch:Arc<AtomicU64>,budget:Arc<Semaphore>}
+#[derive(Clone)]
+pub struct SecretRequestService {core:ConfigService,root:Arc<RootProvisioner>,sessions:Arc<Mutex<HashMap<String,Session>>>,epoch:Arc<AtomicU64>,budget:Arc<Semaphore>}
 impl SecretRequestService {
     pub async fn authenticate_stored(&self)->Result<(),SafeError>{
         if !self.core.repository.has_keysets().await?{return Ok(());}
@@ -100,7 +145,7 @@ impl SecretRequestService {
     }
     pub fn new(core:ConfigService,vault:Arc<dyn VaultPort>)->Self{
         let target=format!("xyz.131494.configcenter/{}/root/1",core.dataset_id());
-        Self{core,root:RootProvisioner::new(vault,target),sessions:Mutex::new(HashMap::new()),epoch:Arc::new(AtomicU64::new(1)),budget:Arc::new(Semaphore::new(8*1024*1024))}
+        Self{core,root:Arc::new(RootProvisioner::new(vault,target)),sessions:Arc::new(Mutex::new(HashMap::new())),epoch:Arc::new(AtomicU64::new(1)),budget:Arc::new(Semaphore::new(8*1024*1024))}
     }
     pub async fn begin(&self,mut declaration:Declaration,owner:u64)->Result<String,SafeError>{
         let request=&mut declaration.request;
@@ -127,6 +172,10 @@ impl SecretRequestService {
         validity.status=RequestStatus::Cancelled;drop(validity);sessions.remove(handle);Ok(())
     }
     pub async fn submit(&self,input:PrivateInput,owner:u64)->Result<ConfigView,SafeError>{
+        let owned=self.clone();
+        tokio::spawn(async move{owned.submit_owned(input,owner).await}).await.map_err(|_|SafeError::new("OUTCOME_UNKNOWN"))?
+    }
+    async fn submit_owned(&self,input:PrivateInput,owner:u64)->Result<ConfigView,SafeError>{
         let (request,fields,validity)={
             let sessions=self.sessions.lock().await;let session=sessions.get(&input.handle).ok_or_else(boundary)?;
             let mut validity=session.validity.lock().await;
@@ -140,10 +189,12 @@ impl SecretRequestService {
     }
     async fn prepare_and_save(&self,request:SaveRequest,fields:Vec<String>,validity:Arc<Mutex<Validity>>,values:&[String])->Result<ConfigView,SafeError>{
         if values.len()!=fields.len()||values.iter().any(|v|v.is_empty()||v.len()>65536){return Err(SafeError::new("SECRET_INPUT"));}
-        let bytes=values.iter().map(String::len).sum::<usize>();
+        // Charge retained input, prepared ciphertext/tag and bounded metadata together.
+        let bytes=values.iter().map(String::len).sum::<usize>()*2+fields.iter().map(String::len).sum::<usize>()*2+fields.len()*256+request.body.len();
         let _budget=self.budget.clone().try_acquire_many_owned(bytes as u32).map_err(|_|SafeError::new("DB_BUSY"))?;
         self.core.claim_secret_operation(&request).await?;
         let root=self.root.load(self.core.repository.has_keysets().await?).await?;
+        crate::sqlite::fault_point("after_root").await?;
         for _ in 0..3 {
             {let guard=validity.lock().await;if guard.status!=RequestStatus::Preparing||guard.created.elapsed()>=Duration::from_secs(300)||guard.epoch!=self.epoch.load(Ordering::SeqCst){return Err(SafeError::new("SECRET_STALE"));}}
             self.core.repository.check_declarations(&request,&fields).await?;
