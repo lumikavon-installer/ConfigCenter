@@ -12,6 +12,11 @@ path = "src/lib.rs"
 name = "configcenter"
 path = "src/main.rs"
 
+[[bin]]
+name = "crash_fixture"
+path = "src/bin/crash_fixture.rs"
+required-features = ["native-test"]
+
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
