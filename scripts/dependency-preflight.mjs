@@ -23,11 +23,14 @@ function integrity(bytes, expected, algorithm='sha256') {
   if(actual!==expected) throw new Error('INTEGRITY_MISMATCH');
 }
 const report={timestamp:new Date().toISOString(),node:process.version,npmRequired:'11.7.0',npm:[],crates:[],status:'running'};
+const secretsOnly=process.argv.includes('--secrets');
+Object.assign(crates,{windows:['0.62.2','microsoft/windows-rs'],'aes-gcm':['0.11.1','RustCrypto/AEADs'],zeroize:['1.9.0','RustCrypto/utils']});
 await mkdir('artifacts/phase-01',{recursive:true});
 try {
   const manifest=JSON.parse(await readFile('package.json','utf8'));
   npmSources.dompurify='cure53/DOMPurify';
   for(const [name,version] of Object.entries({...manifest.dependencies,...manifest.devDependencies,...manifest.overrides})) {
+    if(secretsOnly) continue;
     const meta=JSON.parse(await fetchBytes(`https://registry.npmjs.org/${name}/${version}`));
     const repo=typeof meta.repository==='string'?meta.repository:meta.repository?.url;
     if(!repo?.toLowerCase().includes(npmSources[name].toLowerCase())) throw new Error(`SOURCE_MISMATCH: ${name}`);
@@ -41,6 +44,7 @@ try {
     console.log(`verified npm ${name}@${version}`);
   }
   for(const [name,[version,source]] of Object.entries(crates)) {
+    if(secretsOnly&&!['windows','aes-gcm','zeroize'].includes(name)) continue;
     const route=name.length===3?`3/${name[0]}/${name}`:`${name.slice(0,2)}/${name.slice(2,4)}/${name}`;
     const entries=(await fetchBytes(`https://index.crates.io/${route}`)).toString().trim().split('\n').map(JSON.parse);
     const index=entries.find(x=>x.vers===version&&!x.yanked); if(!index)throw new Error(`MISSING_OR_YANKED: ${name}@${version}`);
@@ -56,4 +60,4 @@ try {
   }
   report.status='verified';
 } catch(error) { report.status='failed';report.error=error.message;process.exitCode=1;console.error(error.message); }
-await writeFile('artifacts/phase-01/dependency-preflight.json',JSON.stringify(report,null,2)+'\n');
+await writeFile(`artifacts/phase-01/dependency-preflight${secretsOnly?'-secrets':''}.json`,JSON.stringify(report,null,2)+'\n');
