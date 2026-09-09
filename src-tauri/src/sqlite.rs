@@ -53,15 +53,36 @@ impl SqliteRepository {
         sqlx::query("SELECT c.dataset_id,c.workspace_id,c.id AS config_id,c.name,c.format,r.body,r.id AS revision_id,r.parent_revision_id,r.body_hash,c.created_at FROM configs c JOIN config_revisions r ON r.id=c.current_revision_id WHERE c.workspace_id=? AND c.id=?").bind(space).bind(id).fetch_optional(&self.pool).await.map_err(db_error)?.as_ref().map(view).transpose()
     }
     pub async fn create(&self,request:SaveRequest)->Result<ConfigView,SafeError>{
+        self.save_checked(request,false).await
+    }
+    pub async fn save_checked(&self,request:SaveRequest,update:bool)->Result<ConfigView,SafeError>{
         let revision=new_id()?;let hash=content_hash(&request.body);
         let mut tx=self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_error)?;
-        sqlx::query("INSERT INTO configs(id,dataset_id,workspace_id,name,format,current_revision_id) VALUES(?,?,?,?,'json',?)").bind(&request.config_id).bind(&self.dataset_id).bind(&request.workspace_id).bind(&request.name).bind(&revision).execute(&mut *tx).await.map_err(db_error)?;
-        sqlx::query("INSERT INTO config_revisions(id,config_id,parent_revision_id,body,body_hash) VALUES(?,?,NULL,?,?)").bind(&revision).bind(&request.config_id).bind(&request.body).bind(&hash).execute(&mut *tx).await.map_err(db_error)?;
-        sqlx::query("INSERT INTO audit_events(id,dataset_id,config_id,correlation_id,revision_id,parent_revision_id,body_hash,actor,action,result,source) VALUES(?,?,?,?,?,NULL,?,'desktop','create','committed','application')").bind(new_id()?).bind(&self.dataset_id).bind(&request.config_id).bind(&request.correlation_id).bind(&revision).bind(&hash).execute(&mut *tx).await.map_err(db_error)?;
+        let result=async {
+        let reused:i64=sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE dataset_id=? AND config_id=? AND correlation_id=?").bind(&self.dataset_id).bind(&request.config_id).bind(&request.correlation_id).fetch_one(&mut *tx).await.map_err(db_error)?;
+        if reused!=0{return Err(SafeError::new("OPERATION_REUSED"));}
+        let parent=if update {
+            let current:Option<String>=sqlx::query_scalar("SELECT current_revision_id FROM configs WHERE id=? AND workspace_id=? AND dataset_id=?").bind(&request.config_id).bind(&request.workspace_id).bind(&self.dataset_id).fetch_optional(&mut *tx).await.map_err(db_error)?;
+            if current.is_none()||current!=request.expected_revision{return Err(SafeError::conflict(request.expected_revision.clone(),current));}
+            let changed=sqlx::query("UPDATE configs SET name=?,current_revision_id=? WHERE id=? AND workspace_id=? AND current_revision_id=?").bind(&request.name).bind(&revision).bind(&request.config_id).bind(&request.workspace_id).bind(&current).execute(&mut *tx).await.map_err(db_error)?;
+            if changed.rows_affected()!=1{return Err(SafeError::new("REVISION_CONFLICT"));}current
+        }else{
+            sqlx::query("INSERT INTO configs(id,dataset_id,workspace_id,name,format,current_revision_id) VALUES(?,?,?,?,'json',?)").bind(&request.config_id).bind(&self.dataset_id).bind(&request.workspace_id).bind(&request.name).bind(&revision).execute(&mut *tx).await.map_err(db_error)?;None
+        };
+        sqlx::query("INSERT INTO config_revisions(id,config_id,parent_revision_id,body,body_hash) VALUES(?,?,?,?,?)").bind(&revision).bind(&request.config_id).bind(&parent).bind(&request.body).bind(&hash).execute(&mut *tx).await.map_err(db_error)?;
+        sqlx::query("INSERT INTO audit_events(id,dataset_id,config_id,correlation_id,revision_id,parent_revision_id,body_hash,actor,action,result,source) VALUES(?,?,?,?,?,?,?,'desktop',?,'committed','application')").bind(new_id()?).bind(&self.dataset_id).bind(&request.config_id).bind(&request.correlation_id).bind(&revision).bind(&parent).bind(&hash).bind(if update{"update"}else{"create"}).execute(&mut *tx).await.map_err(db_error)?;
         let created_at=sqlx::query_scalar("SELECT created_at FROM configs WHERE id=?").bind(&request.config_id).fetch_one(&mut *tx).await.map_err(db_error)?;
         // Construct response before commit; no fallible read after a known committed write.
-        let result=ConfigView{dataset_id:self.dataset_id.clone(),workspace_id:request.workspace_id,config_id:request.config_id,name:request.name,format:request.format,body:request.body,revision_id:revision,parent_revision_id:None,body_hash:hash,created_at:Some(created_at)};
-        tx.commit().await.map_err(|_|SafeError::new("OUTCOME_UNKNOWN"))?;Ok(result)
+        Ok(ConfigView{dataset_id:self.dataset_id.clone(),workspace_id:request.workspace_id,config_id:request.config_id,name:request.name,format:request.format,body:request.body,revision_id:revision,parent_revision_id:parent,body_hash:hash,created_at:Some(created_at)})
+        }.await;
+        match result {
+            Ok(view)=>{tx.commit().await.map_err(|_|SafeError::new("OUTCOME_UNKNOWN"))?;Ok(view)},
+            Err(error)=>{tx.rollback().await.map_err(|_|SafeError::new("OUTCOME_UNKNOWN"))?;Err(error)}
+        }
+    }
+    pub async fn find_save_receipt(&self,space:&str,id:&str,correlation:&str)->Result<Option<SaveOutcomeView>,SafeError>{
+        let row=sqlx::query("SELECT a.revision_id,a.parent_revision_id,a.body_hash FROM audit_events a JOIN configs c ON c.id=a.config_id AND c.dataset_id=a.dataset_id WHERE a.dataset_id=? AND c.workspace_id=? AND a.config_id=? AND a.correlation_id=? AND a.result='committed'").bind(&self.dataset_id).bind(space).bind(id).bind(correlation).fetch_optional(&self.pool).await.map_err(db_error)?;
+        row.map(|row|Ok(SaveOutcomeView{status:"committed".into(),correlation_id:correlation.into(),revision_id:Some(row.try_get("revision_id").map_err(db_error)?),parent_revision_id:row.try_get("parent_revision_id").map_err(db_error)?,body_hash:Some(row.try_get("body_hash").map_err(db_error)?)})).transpose()
     }
     pub async fn verify_initial_receipt(&self,value:&ConfigView,correlation:&str)->Result<(),SafeError>{
         let count:i64=sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE dataset_id=? AND config_id=? AND correlation_id=? AND revision_id=? AND parent_revision_id IS NULL AND body_hash=? AND result='committed'").bind(&value.dataset_id).bind(&value.config_id).bind(correlation).bind(&value.revision_id).bind(&value.body_hash).fetch_one(&self.pool).await.map_err(db_error)?;

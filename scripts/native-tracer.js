@@ -47,6 +47,37 @@
       await until(()=>document.querySelector('[data-save-state="saved"]'));
       await until(()=>document.querySelector('[data-editor-ready="true"]'));
     }
+    if(__SCENARIO__==='conflict'||__SCENARIO__==='conflict-peer'){
+      stage='two-window-conflict';
+      const view=document.querySelector('[data-current-config]');
+      const base=view.dataset.revision,key='native-conflict:'+view.dataset.currentConfig;
+      if(__SCENARIO__==='conflict-peer'){
+        setInput(document.getElementById('config-name'),'第二个调用者的草稿');
+        await until(()=>!document.getElementById('save-config').disabled);
+        localStorage.setItem(key+':ready',base);
+        await until(()=>localStorage.getItem(key+':winner'));
+        await click('save-config');
+        await until(()=>document.querySelector('[role="alert"]')?.textContent.includes('此配置已被其他窗口更新'));
+        if(document.getElementById('config-name').value!=='第二个调用者的草稿'||view.dataset.revision!==base||!document.getElementById('save-config').disabled)throw Error('CONFLICT_DISCARDED_DRAFT_OR_BASE');
+        const retry=[...document.querySelectorAll('button')].find(b=>b.textContent==='重新读取最新版本');
+        if(!retry)throw Error('NO_CONFLICT_READ_ACTION');
+        retry.click();await until(()=>document.querySelector('dialog[open]'));
+        if(document.activeElement?.id!=='keep-editing'||document.getElementById('save-continue'))throw Error('UNSAFE_CONFLICT_CONFIRMATION');
+        await click('keep-editing');
+        localStorage.setItem(key+':loser',JSON.stringify({base,draftPreserved:true}));
+        return;
+      }
+      await until(()=>localStorage.getItem(key+':ready')===base);
+      setInput(document.getElementById('config-name'),'第一个调用者已保存');
+      await until(()=>!document.getElementById('save-config').disabled);
+      await click('save-config');
+      await until(()=>document.querySelector('[data-save-state="saved"]')&&view.dataset.revision!==base);
+      localStorage.setItem(key+':winner',view.dataset.revision);
+      const loser=await until(()=>localStorage.getItem(key+':loser'));
+      if(JSON.parse(loser).base!==base||!JSON.parse(loser).draftPreserved)throw Error('MISSING_LOSING_CALLER');
+      for(const suffix of [':ready',':winner',':loser'])localStorage.removeItem(key+suffix);
+      assertions.push('two-owned-ui-callers','single-winner','losing-draft-and-base-preserved','conflict-read-confirmation');
+    }
     if(__SCENARIO__==='editor'){
       const committedId=document.querySelector('[data-current-config]').dataset.currentConfig;
       stage='dirty-guard';

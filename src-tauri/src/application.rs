@@ -1,33 +1,91 @@
 use crate::{domain::*,sqlite::SqliteRepository};
 pub use crate::sqlite::ConnectionEvidence;
-use std::{path::Path,sync::Arc,time::Duration};
+use std::{path::Path,sync::Arc,time::{Duration,Instant},collections::VecDeque};
 use tokio::sync::{mpsc,oneshot,Mutex};
-enum WriteCommand { Create(SaveRequest,oneshot::Sender<Result<ConfigView,SafeError>>), Shutdown(oneshot::Sender<()>) }
+
+type OperationKey=(String,String,String);
+struct Operation {key:OperationKey,status:&'static str}
+enum WriteCommand {
+    Save(SaveRequest,bool,Instant,oneshot::Sender<Result<ConfigView,SafeError>>),
+    Shutdown(oneshot::Sender<()>)
+}
 #[derive(Clone)]
-pub struct ConfigService { repository:Arc<SqliteRepository>, sender:Arc<Mutex<Option<mpsc::Sender<WriteCommand>>>> }
+pub struct ConfigService {
+    repository:Arc<SqliteRepository>,sender:Arc<Mutex<Option<mpsc::Sender<WriteCommand>>>>,
+    operations:Arc<Mutex<VecDeque<Operation>>>,
+}
 impl ConfigService {
     pub async fn open(path:&Path)->Result<Self,SafeError>{
         let repository=Arc::new(SqliteRepository::open_checked(path).await?);
         let (sender,mut receiver)=mpsc::channel(64);let writer=repository.clone();
-        tokio::spawn(async move {while let Some(command)=receiver.recv().await {match command {
-            WriteCommand::Create(request,response)=>{let _=response.send(writer.create(request).await);},
-            WriteCommand::Shutdown(response)=>{writer.close().await;let _=response.send(());return;}
-        }} writer.close().await;});
-        Ok(Self{repository,sender:Arc::new(Mutex::new(Some(sender)))})
+        tokio::spawn(async move {
+            while let Some(command)=receiver.recv().await {
+                match command {
+                    WriteCommand::Save(request,update,deadline,response)=>{
+                        let result=if Instant::now()>deadline {Err(SafeError::new("DB_BUSY"))}else{writer.save_checked(request,update).await};
+                        let _=response.send(result);
+                    },
+                    WriteCommand::Shutdown(response)=>{writer.close().await;let _=response.send(());return;}
+                }
+            }
+            writer.close().await;
+        });
+        Ok(Self{repository,sender:Arc::new(Mutex::new(Some(sender))),operations:Arc::new(Mutex::new(VecDeque::new()))})
     }
-    pub async fn create_config(&self,mut request:SaveRequest)->Result<ConfigView,SafeError>{
-        validate_create(&mut request)?;let (response,result)=oneshot::channel();
+    async fn submit(&self,request:SaveRequest,update:bool)->Result<ConfigView,SafeError>{
+        if !valid_id(&request.workspace_id)||!valid_id(&request.config_id)||!valid_id(&request.correlation_id){return Err(SafeError::new("VALIDATION_FAILED"));}
+        let key=(request.workspace_id.clone(),request.config_id.clone(),request.correlation_id.clone());
+        {
+            let mut registry=self.operations.lock().await;
+            if registry.iter().any(|op|op.key==key){return Err(SafeError::new("OPERATION_REUSED"));}
+            if registry.len()==256 {
+                let terminal=registry.iter().position(|op|op.status!="pending").ok_or_else(||SafeError::new("DB_BUSY"))?;
+                registry.remove(terminal);
+            }
+            registry.push_back(Operation{key:key.clone(),status:"pending"});
+        }
+        // Once registered, an owned task completes validation/admission/result tracking
+        // even if the IPC caller drops its future. No detached transaction is retried.
+        let service=self.clone();let (response,result)=oneshot::channel();
+        tokio::spawn(async move {
+            let result=service.run_submission(request,update).await;
+            let status=match &result {Ok(_)=>"committed",Err(e) if e.code=="OUTCOME_UNKNOWN"=>"unknown",Err(_)=>"rejected"};
+            if let Some(op)=service.operations.lock().await.iter_mut().find(|op|op.key==key){op.status=status;}
+            let _=response.send(result);
+        });
+        result.await.map_err(|_|SafeError::new("OUTCOME_UNKNOWN"))?
+    }
+    async fn run_submission(&self,mut request:SaveRequest,update:bool)->Result<ConfigView,SafeError>{
+        if update{validate_update(&mut request)?;}else{validate_create(&mut request)?;}
+        let deadline=Instant::now()+Duration::from_secs(10);
+        let (response,result)=oneshot::channel();
         {
             let admission=self.sender.lock().await;
             let sender=admission.as_ref().ok_or_else(||SafeError::new("CLOSED"))?;
-            tokio::time::timeout(Duration::from_secs(10),sender.send(WriteCommand::Create(request,response))).await.map_err(|_|SafeError::new("DB_BUSY"))?.map_err(|_|SafeError::new("CLOSED"))?;
+            tokio::time::timeout_at(tokio::time::Instant::from_std(deadline),sender.send(WriteCommand::Save(request,update,deadline,response))).await.map_err(|_|SafeError::new("DB_BUSY"))?.map_err(|_|SafeError::new("CLOSED"))?;
         }
         result.await.map_err(|_|SafeError::new("OUTCOME_UNKNOWN"))?
     }
-    pub async fn update_config(&self,_request:SaveRequest)->Result<ConfigView,SafeError>{Err(SafeError::unsupported())}
+    pub async fn create_config(&self,request:SaveRequest)->Result<ConfigView,SafeError>{self.submit(request,false).await}
+    pub async fn update_config(&self,request:SaveRequest)->Result<ConfigView,SafeError>{self.submit(request,true).await}
     pub async fn list_workspaces(&self)->Result<Vec<Workspace>,SafeError>{self.repository.list_workspaces().await}
     pub async fn list_configs(&self,space:&str)->Result<Vec<ConfigView>,SafeError>{self.repository.list_configs(space).await}
     pub async fn read_config(&self,space:&str,id:&str)->Result<Option<ConfigView>,SafeError>{self.repository.read(space,id).await}
+    pub async fn read_with_outcome(&self,space:&str,id:&str,correlation:Option<&str>)->Result<ReadConfigResult,SafeError>{
+        let outcome=if let Some(correlation)=correlation {
+            if !valid_id(space)||!valid_id(id)||!valid_id(correlation){return Err(SafeError::new("VALIDATION_FAILED"));}
+            let receipt=self.repository.find_save_receipt(space,id,correlation).await?;
+            if receipt.is_some(){receipt}else{
+                // Hold the status guard and requery after a terminal transition.
+                // A previous absent receipt cannot establish that a save rolled back.
+                let registry=self.operations.lock().await;
+                let status=registry.iter().find(|op|op.key.0==space&&op.key.1==id&&op.key.2==correlation).map(|op|op.status).unwrap_or("unknown");
+                if status=="pending" {Some(SaveOutcomeView::status("pending",correlation))}
+                else {self.repository.find_save_receipt(space,id,correlation).await?.or_else(||Some(SaveOutcomeView::status(if status=="rejected"{"rejected"}else{"unknown"},correlation)))}
+            }
+        }else{None};
+        Ok(ReadConfigResult{config:self.repository.read(space,id).await?,outcome})
+    }
     pub async fn verify_initial_receipt(&self,view:&ConfigView,correlation:&str)->Result<(),SafeError>{self.repository.verify_initial_receipt(view,correlation).await}
     pub async fn connection_evidence(&self)->Result<ConnectionEvidence,SafeError>{self.repository.connection_evidence().await}
     pub async fn close(&self){

@@ -35,3 +35,62 @@ async fn two_callers_with_one_base_have_exactly_one_winner() {
     assert_eq!(service.read_config(&space,&winner.config_id).await.unwrap().unwrap(),winner);
     service.close().await;
 }
+
+#[tokio::test]
+async fn durable_receipt_identifies_the_exact_operation_after_later_writers_and_restart() {
+    let path=path();let service=ConfigService::open(&path).await.unwrap();
+    let space=service.list_workspaces().await.unwrap().remove(0).id;
+    let mut req=request(&space);let first=service.create_config(req.clone()).await.unwrap();
+    let correlation=req.correlation_id.clone();
+    assert_eq!(service.create_config(req.clone()).await.unwrap_err().code,"OPERATION_REUSED");
+    req.expected_revision=Some(first.revision_id.clone());req.correlation_id=new_id().unwrap();
+    let second=service.update_config(req.clone()).await.unwrap();
+    let outcome=service.read_with_outcome(&space,&req.config_id,Some(&correlation)).await.unwrap();
+    let receipt=outcome.outcome.unwrap();
+    assert_eq!(receipt.status,"committed");assert_eq!(receipt.revision_id,Some(first.revision_id.clone()));
+    assert_eq!(outcome.config.unwrap().revision_id,second.revision_id);
+    service.close().await;
+    let reopened=ConfigService::open(&path).await.unwrap();
+    assert_eq!(reopened.read_with_outcome(&space,&req.config_id,Some(&correlation)).await.unwrap().outcome.unwrap(),receipt);
+    assert_eq!(reopened.update_config(req.clone()).await.unwrap_err().code,"OPERATION_REUSED");
+    assert_eq!(reopened.read_with_outcome(&new_id().unwrap(),&req.config_id,Some(&correlation)).await.unwrap().outcome.unwrap().status,"unknown");
+    assert_eq!(reopened.read_with_outcome(&space,&new_id().unwrap(),Some(&correlation)).await.unwrap().outcome.unwrap().status,"unknown");
+    reopened.close().await;
+}
+
+#[tokio::test]
+async fn confirmed_rejection_becomes_unknown_after_registry_loss_or_eviction() {
+    let path=path();let service=ConfigService::open(&path).await.unwrap();
+    let space=service.list_workspaces().await.unwrap().remove(0).id;
+    let mut bad=request(&space);bad.body="{".into();
+    assert_eq!(service.create_config(bad.clone()).await.unwrap_err().code,"INVALID_JSON");
+    assert_eq!(service.read_with_outcome(&space,&bad.config_id,Some(&bad.correlation_id)).await.unwrap().outcome.unwrap().status,"rejected");
+    for _ in 0..256 {let mut another=request(&space);another.body="{".into();assert!(service.create_config(another).await.is_err());}
+    assert_eq!(service.read_with_outcome(&space,&bad.config_id,Some(&bad.correlation_id)).await.unwrap().outcome.unwrap().status,"unknown");
+    service.close().await;
+    let reopened=ConfigService::open(&path).await.unwrap();
+    assert_eq!(reopened.read_with_outcome(&space,&bad.config_id,Some(&bad.correlation_id)).await.unwrap().outcome.unwrap().status,"unknown");
+    reopened.close().await;
+}
+
+#[tokio::test]
+async fn pending_operation_survives_caller_cancellation_and_has_a_committed_receipt() {
+    let path=path();let service=ConfigService::open(&path).await.unwrap();
+    let space=service.list_workspaces().await.unwrap().remove(0).id;
+    let req=request(&space);
+    // Controlled competing lock, not a second application writer.
+    let pool=sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&path)).await.unwrap();
+    let hold=pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let caller=service.clone();let submitted=req.clone();
+    let pending=tokio::spawn(async move{caller.create_config(submitted).await});
+    tokio::time::timeout(std::time::Duration::from_secs(2),async {
+        loop {if service.read_with_outcome(&space,&req.config_id,Some(&req.correlation_id)).await.unwrap().outcome.unwrap().status=="pending" {break;}tokio::task::yield_now().await;}
+    }).await.unwrap();
+    pending.abort();let _=pending.await;
+    hold.rollback().await.unwrap();pool.close().await;
+    let result=tokio::time::timeout(std::time::Duration::from_secs(2),async {
+        loop {let result=service.read_with_outcome(&space,&req.config_id,Some(&req.correlation_id)).await.unwrap();if result.outcome.as_ref().unwrap().status=="committed"{break result;}tokio::time::sleep(std::time::Duration::from_millis(10)).await;}
+    }).await.unwrap();
+    assert_eq!(result.config.unwrap().body,"{}");
+    service.close().await;
+}

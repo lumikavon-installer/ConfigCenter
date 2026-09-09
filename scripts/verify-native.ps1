@@ -1,4 +1,4 @@
-param([ValidateSet('tracer','editor')][string]$Scenario='tracer',[switch]$NoBuild)
+param([ValidateSet('tracer','editor','conflict')][string]$Scenario='tracer',[switch]$NoBuild)
 $ErrorActionPreference='Stop'
 $taskRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 Set-Location -LiteralPath $taskRoot
@@ -55,6 +55,14 @@ $first=Invoke-OwnedNative 'tracer-create'
 $second=Invoke-OwnedNative 'tracer-reopen'
 if($first.uiSaveActions -ne 1 -or $first.pid -eq $second.pid -or $first.configId -ne $second.configId -or $first.revisionId -ne $second.revisionId -or $first.bodyHash -ne $second.bodyHash){throw 'UI save/reopen identity mismatch'}
 $runs=@($first,$second)
+if($Scenario -eq 'conflict'){
+    $conflict=Invoke-OwnedNative 'conflict'
+    foreach($assertion in @('two-owned-ui-callers','single-winner','losing-draft-and-base-preserved','conflict-read-confirmation')){
+        if($conflict.uiAssertions -notcontains $assertion){throw "Missing conflict assertion: $assertion"}
+    }
+    if($conflict.nativeWriteCallers -ne 2){throw 'Conflict did not exercise both owned IPC callers'}
+    $runs+=$conflict
+}
 if($Scenario -eq 'editor'){
     $editorResult=Invoke-OwnedNative 'editor'
     foreach($assertion in @('incomplete-read-blocks-save','injected-read-failure-retry','same-object-reload-resets-model')) {

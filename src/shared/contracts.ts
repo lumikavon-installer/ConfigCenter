@@ -4,3 +4,5 @@ export interface ConfigView { datasetId: string; workspaceId: string; configId: 
 export interface SaveRequest { workspaceId: string; configId: string; name: string; format: 'json'; body: string; expectedRevision: string | null; correlationId: string }
 export interface Diagnostic { code: string; message: string; line?: number; column?: number }
 export interface SafeError { code: string; message: string; diagnostic?: Diagnostic }
+export interface SaveOutcomeView { status:'committed'|'pending'|'rejected'|'unknown'; correlationId:string; revisionId:string|null; parentRevisionId:string|null; bodyHash:string|null }
+export interface ReadConfigResult { config:ConfigView|null; outcome:SaveOutcomeView|null }

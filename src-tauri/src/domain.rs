@@ -28,6 +28,18 @@ pub struct ConfigView {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Workspace { pub id: String, pub name: String }
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all="camelCase")]
+pub struct SaveOutcomeView {
+    pub status:String, pub correlation_id:String,
+    pub revision_id:Option<String>, pub parent_revision_id:Option<String>, pub body_hash:Option<String>,
+}
+impl SaveOutcomeView {
+    pub fn status(status:&str,correlation:&str)->Self {Self{status:status.into(),correlation_id:correlation.into(),revision_id:None,parent_revision_id:None,body_hash:None}}
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all="camelCase")]
+pub struct ReadConfigResult {pub config:Option<ConfigView>,pub outcome:Option<SaveOutcomeView>}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretRef {
@@ -37,13 +49,22 @@ pub struct SecretRef {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Diagnostic { pub code: String, pub message: String, pub line: Option<usize>, pub column: Option<usize> }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct SafeError { pub code: String, pub message: String, pub diagnostic: Option<Diagnostic> }
+#[serde(rename_all="camelCase")]
+pub struct SafeError { pub code: String, pub message: String, pub diagnostic: Option<Diagnostic>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub expected_revision:Option<String>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub current_revision:Option<String>,
+}
 impl SafeError {
-    pub fn unsupported() -> Self { Self { code: "UNSUPPORTED".into(), message: "此操作尚未开放。".into(), diagnostic: None } }
+    pub fn unsupported() -> Self { Self { code: "UNSUPPORTED".into(), message: "此操作尚未开放。".into(), diagnostic: None,expected_revision:None,current_revision:None } }
+    pub fn conflict(expected:Option<String>,current:Option<String>)->Self {let mut error=Self::new("REVISION_CONFLICT");error.expected_revision=expected;error.current_revision=current;error}
     pub fn new(code: &str) -> Self {
         let message = match code {
             "INVALID_NAME" => "请输入 1–128 个字符的配置名称，且不能含控制字符。",
             "NAME_CONFLICT" => "当前空间已有同名配置。请修改名称后重试。",
+            "REVISION_CONFLICT" => "此配置已被其他窗口更新，本次更改未保存。草稿仍保留；请重新读取最新版本后再编辑。",
+            "OPERATION_REUSED" => "本次提交标识已使用。请查询保存结果，勿重复提交。",
             "INVALID_JSON" | "JSON_LIMIT" => "JSON 格式不完整或无效。请修复问题面板中标记的位置后保存。",
             "SECRET_BOUNDARY" => "普通编辑器不能提交秘密值或伪造引用。请等待可信秘密录入功能。",
             "DB_BUSY" => "数据库正忙，本次未保存。请稍后重试，草稿仍保留。",
@@ -55,7 +76,7 @@ impl SafeError {
             "STORAGE_CORRUPT" => "本地存储校验失败，操作已停止。",
             _ => "配置未保存。草稿仍保留，请检查提示后重试。",
         };
-        Self { code: code.into(), message: message.into(), diagnostic: None }
+        Self { code: code.into(), message: message.into(), diagnostic: None,expected_revision:None,current_revision:None }
     }
 }
 impl std::fmt::Display for SafeError {
@@ -118,5 +139,10 @@ pub fn validate_json(body:&str) -> Result<(),SafeError> {
 pub fn validate_create(request:&mut SaveRequest)->Result<(),SafeError>{
     request.name=validate_name(&request.name)?;
     if !valid_id(&request.workspace_id)||!valid_id(&request.config_id)||!valid_id(&request.correlation_id)||request.format!="json"||request.expected_revision.is_some(){return Err(SafeError::new("VALIDATION_FAILED"));}
+    validate_json(&request.body)
+}
+pub fn validate_update(request:&mut SaveRequest)->Result<(),SafeError>{
+    request.name=validate_name(&request.name)?;
+    if !valid_id(&request.workspace_id)||!valid_id(&request.config_id)||!valid_id(&request.correlation_id)||request.format!="json"||!request.expected_revision.as_deref().is_some_and(valid_id){return Err(SafeError::new("VALIDATION_FAILED"));}
     validate_json(&request.body)
 }

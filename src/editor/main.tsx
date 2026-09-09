@@ -6,7 +6,7 @@ import * as monaco from 'monaco-editor/editor/editor.api';
 import { jsonDefaults, getWorker, type IJSONWorker } from 'monaco-editor/languages/features/json/register';
 import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
 import JsonWorker from 'monaco-editor/languages/features/json/json.worker?worker';
-import type { ConfigView, Workspace, SaveRequest, SafeError, Diagnostic } from '../shared/contracts';
+import type { ConfigView, Workspace, SaveRequest, SafeError, Diagnostic, ReadConfigResult } from '../shared/contracts';
 import './tokens.css';
 
 self.MonacoEnvironment = { getWorker: (_moduleId, label) => label === 'json' ? new JsonWorker() : new EditorWorker() };
@@ -21,6 +21,8 @@ const safeMessages: Record<string,string> = {
   OUTCOME_UNKNOWN: '暂时无法确认保存结果。请重新读取已保存状态；当前草稿仍保留。',
   INVALID_JSON: invalidJson, JSON_LIMIT: invalidJson,
   INVALID_NAME: '名称须为 1–128 个字符，不能含控制字符。',
+  REVISION_CONFLICT: '此配置已被其他窗口更新，本次更改未保存。草稿仍保留；请重新读取最新版本后再编辑。',
+  OPERATION_REUSED: '本次提交标识已使用。请查询保存结果，勿重复提交。',
   SECRET_BOUNDARY: '普通编辑器不能提交秘密值或伪造引用。请等待可信秘密录入功能。',
   UNSUPPORTED: '此操作尚未开放。',
 };
@@ -31,7 +33,8 @@ function safeError(value: unknown): SafeError {
 }
 const ConfigIpc = {
   spaces:()=>invoke<Workspace[]>('list_workspaces'), list:(workspaceId:string)=>invoke<ConfigView[]>('list_configs',{workspaceId}),
-  read:(workspaceId:string,configId:string)=>invoke<ConfigView|null>('read_config',{workspaceId,configId}),
+  read:async(workspaceId:string,configId:string)=>(await invoke<ReadConfigResult>('read_config',{workspaceId,configId})).config,
+  outcome:(workspaceId:string,configId:string,outcomeCorrelationId:string)=>invoke<ReadConfigResult>('read_config',{workspaceId,configId,outcomeCorrelationId}),
   create:(request:SaveRequest)=>invoke<ConfigView>('create_config',{request}), update:(request:SaveRequest)=>invoke<ConfigView>('update_config',{request}),
 };
 
@@ -107,7 +110,7 @@ function Workbench() {
   const inFlight=useRef(false),lastRead=useRef<string|null>(null),saveAction=useRef<()=>Promise<boolean>>(async()=>false);
   const dirty=!!draftId&&(!selected||name!==selected.name||body!==selected.body);
   const validName=name.trim().length>0&&[...name.trim()].length<=128&&!/[\u0000-\u001f\u007f-\u009f]/u.test(name.trim());
-  const canSave=dirty&&validName&&!!space&&!!editor&&!listLoading&&!readLoading&&!saving&&!validating&&diagnostics.length===0&&error?.code!=='OUTCOME_UNKNOWN';
+  const canSave=dirty&&validName&&!!space&&!!editor&&!listLoading&&!readLoading&&!saving&&!validating&&diagnostics.length===0&&!['OUTCOME_UNKNOWN','OPERATION_REUSED','REVISION_CONFLICT'].includes(error?.code??'');
   function confirmAction(action:()=>void){
     if(inFlight.current||readLoading)return;
     if(!dirty){action();return;}
@@ -167,7 +170,7 @@ function Workbench() {
           <div className="toolbar"><button disabled={saving||!editor} onClick={()=>void editor?.getAction('configcenter.validate')?.run()}>校验 JSON</button><button id="save-config" className="primary" disabled={!canSave} aria-busy={saving} onClick={()=>void save()}>{saving?'正在保存…':selected?'保存更改':'创建配置'}</button></div>
           {!selected&&<button id="cancel-new" disabled={saving} onClick={cancelNew}>取消新建配置</button>}
         </header>
-        {error&&<div className="error" role="alert"><p>{error.message}</p>{error.code==='OUTCOME_UNKNOWN'?<button disabled={readLoading} onClick={()=>void queryOutcome()}>查询保存结果</button>:<button disabled={!canSave} onClick={()=>void save()}>重新保存配置</button>}</div>}
+        {error&&<div className="error" role="alert"><p>{error.message}</p>{error.code==='REVISION_CONFLICT'?<button disabled={readLoading} onClick={()=>confirmAction(()=>void read(draftId!))}>重新读取最新版本</button>:['OUTCOME_UNKNOWN','OPERATION_REUSED'].includes(error.code)?<button disabled={readLoading} onClick={()=>void queryOutcome()}>查询保存结果</button>:<button disabled={!canSave} onClick={()=>void save()}>重新保存配置</button>}</div>}
         {queryNotice&&<p role="status">{queryNotice}</p>}
         <JsonEditor key={`${draftId}-${editorEpoch}`} modelId={draftId} value={body} frozen={saving||readLoading} onChange={setBody} onDiagnostics={(items,pending)=>{setDiagnostics(items);setValidating(pending);}} onReady={setEditor}/>
         <p className="keyboard-help">Tab 移动焦点；Ctrl+M 切换编辑器 Tab 模式。</p>
@@ -175,7 +178,7 @@ function Workbench() {
         <footer><span aria-live="polite">{saving?'正在保存…':dirty?'未保存更改':'已保存'}</span><span className="metadata">修订 {selected?.revisionId??'—'} · {selected?.createdAt??'—'}</span></footer>
       </>}
     </main>
-    <dialog ref={dialog} aria-labelledby="discard-title" onCancel={event=>{event.preventDefault();keepEditing();}}><h2 id="discard-title">放弃未保存更改？</h2><p>当前草稿将丢失，已保存内容保持不变。</p><div className="dialog-actions"><button id="keep-editing" autoFocus onClick={keepEditing}>继续编辑</button><button id="discard-changes" onClick={discard}>放弃更改</button><button id="save-continue" disabled={!canSave} onClick={()=>void save().then(ok=>{if(ok)discard();})}>保存并继续</button></div></dialog>
+    <dialog ref={dialog} aria-labelledby="discard-title" onCancel={event=>{event.preventDefault();keepEditing();}}><h2 id="discard-title">放弃未保存更改？</h2><p>当前草稿将丢失，已保存内容保持不变。</p><div className="dialog-actions"><button id="keep-editing" autoFocus onClick={keepEditing}>继续编辑</button><button id="discard-changes" onClick={discard}>放弃更改</button>{error?.code!=='REVISION_CONFLICT'&&<button id="save-continue" disabled={!canSave} onClick={()=>void save().then(ok=>{if(ok)discard();})}>保存并继续</button>}</div></dialog>
   </div>;
 }
 createRoot(document.getElementById('root')!).render(<Workbench/>);
