@@ -48,7 +48,7 @@ Plans:
 
 **Wave 3** *(blocked on Wave 2 completion)*
 
-- [ ] 01-03-PLAN.md: 独立可信窗口秘密录入、原生 vault/AEAD、历史提升拒绝及失败关闭。
+- [x] 01-03-PLAN.md: 独立可信窗口秘密录入、原生 vault/AEAD、历史提升拒绝及失败关闭。
 
 **Wave 4** *(blocked on Wave 3 completion)*
 
@@ -182,7 +182,7 @@ SAFE-07、QUAL-02、QUAL-06 是从 Phase 1 起持续执行的实现约束，在 
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. 安全保存与重启读取 | 2/4 | In Progress|  |
+| 1. 安全保存与重启读取 | 3/4 | In Progress|  |
 | 2. 日常配置库与编辑历史 | 0/TBD | Not started | - |
 | 3. 可恢复的数据与密钥迁移 | 0/TBD | Not started | - |
 | 4. Windows 桌面常驻与健康状态 | 0/TBD | Not started | - |
