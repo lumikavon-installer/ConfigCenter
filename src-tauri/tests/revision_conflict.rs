@@ -67,9 +67,11 @@ async fn confirmed_rejection_becomes_unknown_after_registry_loss_or_eviction() {
     assert_eq!(service.read_with_outcome(&space,&bad.config_id,Some(&bad.correlation_id)).await.unwrap().outcome.unwrap().status,"rejected");
     for _ in 0..256 {let mut another=request(&space);another.body="{".into();assert!(service.create_config(another).await.is_err());}
     assert_eq!(service.read_with_outcome(&space,&bad.config_id,Some(&bad.correlation_id)).await.unwrap().outcome.unwrap().status,"unknown");
+    assert_eq!(service.create_config(bad.clone()).await.unwrap_err().code,"OPERATION_REUSED");
     service.close().await;
     let reopened=ConfigService::open(&path).await.unwrap();
     assert_eq!(reopened.read_with_outcome(&space,&bad.config_id,Some(&bad.correlation_id)).await.unwrap().outcome.unwrap().status,"unknown");
+    assert_eq!(reopened.create_config(bad.clone()).await.unwrap_err().code,"OPERATION_REUSED");
     reopened.close().await;
 }
 

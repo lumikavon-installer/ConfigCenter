@@ -29,6 +29,22 @@ fn db_error(error:sqlx::Error)->SafeError {
     SafeError::new("DISK_WRITE_FAILED")
 }
 pub struct SqliteRepository { pool:SqlitePool, pub dataset_id:String }
+// Environment-controlled fault seams exist only in explicitly built test binaries.
+// Production saves never consult test environment variables.
+async fn fault_point(_point:&str)->Result<(),SafeError>{
+    #[cfg(feature="native-test")]
+    if std::env::var("CONFIGCENTER_FAULT_POINT").as_deref()==Ok(_point){
+        static FIRED:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+        if FIRED.swap(true,std::sync::atomic::Ordering::SeqCst){return Ok(());}
+        let path=std::path::PathBuf::from(std::env::var("CONFIGCENTER_FAULT_BARRIER").map_err(|_|SafeError::new("ACCESS_DENIED"))?);
+        let temporary=path.with_extension("ready");
+        std::fs::write(&temporary,_point).map_err(|_|SafeError::new("DISK_WRITE_FAILED"))?;
+        std::fs::rename(temporary,path).map_err(|_|SafeError::new("DISK_WRITE_FAILED"))?;
+        if matches!(std::env::var("CONFIGCENTER_FAULT_MODE").as_deref(),Ok("hold"|"cancel")) {loop{tokio::time::sleep(Duration::from_millis(50)).await;}}
+        return Err(SafeError::new("DISK_WRITE_FAILED"));
+    }
+    Ok(())
+}
 impl SqliteRepository {
     pub async fn open_checked(path:&Path)->Result<Self,SafeError>{
         if !path.is_absolute()||path.to_string_lossy().starts_with("\\\\"){return Err(SafeError::new("ACCESS_DENIED"));}
@@ -55,10 +71,19 @@ impl SqliteRepository {
     pub async fn create(&self,request:SaveRequest)->Result<ConfigView,SafeError>{
         self.save_checked(request,false).await
     }
+    pub async fn claim_operation(&self,space:&str,id:&str,correlation:&str)->Result<(),SafeError>{
+        sqlx::query("INSERT INTO operation_claims(dataset_id,workspace_id,config_id,correlation_id) VALUES(?,?,?,?)").bind(&self.dataset_id).bind(space).bind(id).bind(correlation).execute(&self.pool).await.map_err(|error|{
+            if error.as_database_error().is_some_and(|db|db.is_unique_violation()){SafeError::new("OPERATION_REUSED")}
+            else {let error=db_error(error);if error.code=="DB_BUSY"{error}else{SafeError::new("OUTCOME_UNKNOWN")}}
+        })?;
+        fault_point("after_claim").await.map_err(|_|SafeError::new("OUTCOME_UNKNOWN"))?;
+        Ok(())
+    }
     pub async fn save_checked(&self,request:SaveRequest,update:bool)->Result<ConfigView,SafeError>{
         let revision=new_id()?;let hash=content_hash(&request.body);
         let mut tx=self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_error)?;
         let result=async {
+        fault_point("before_write").await?;
         let reused:i64=sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE dataset_id=? AND config_id=? AND correlation_id=?").bind(&self.dataset_id).bind(&request.config_id).bind(&request.correlation_id).fetch_one(&mut *tx).await.map_err(db_error)?;
         if reused!=0{return Err(SafeError::new("OPERATION_REUSED"));}
         let parent=if update {
@@ -69,14 +94,18 @@ impl SqliteRepository {
         }else{
             sqlx::query("INSERT INTO configs(id,dataset_id,workspace_id,name,format,current_revision_id) VALUES(?,?,?,?,'json',?)").bind(&request.config_id).bind(&self.dataset_id).bind(&request.workspace_id).bind(&request.name).bind(&revision).execute(&mut *tx).await.map_err(db_error)?;None
         };
+        fault_point("after_config").await?;
         sqlx::query("INSERT INTO config_revisions(id,config_id,parent_revision_id,body,body_hash) VALUES(?,?,?,?,?)").bind(&revision).bind(&request.config_id).bind(&parent).bind(&request.body).bind(&hash).execute(&mut *tx).await.map_err(db_error)?;
+        fault_point("after_revision").await?;
         sqlx::query("INSERT INTO audit_events(id,dataset_id,config_id,correlation_id,revision_id,parent_revision_id,body_hash,actor,action,result,source) VALUES(?,?,?,?,?,?,?,'desktop',?,'committed','application')").bind(new_id()?).bind(&self.dataset_id).bind(&request.config_id).bind(&request.correlation_id).bind(&revision).bind(&parent).bind(&hash).bind(if update{"update"}else{"create"}).execute(&mut *tx).await.map_err(db_error)?;
+        fault_point("after_audit").await?;
         let created_at=sqlx::query_scalar("SELECT created_at FROM configs WHERE id=?").bind(&request.config_id).fetch_one(&mut *tx).await.map_err(db_error)?;
         // Construct response before commit; no fallible read after a known committed write.
+        fault_point("before_commit").await?;
         Ok(ConfigView{dataset_id:self.dataset_id.clone(),workspace_id:request.workspace_id,config_id:request.config_id,name:request.name,format:request.format,body:request.body,revision_id:revision,parent_revision_id:parent,body_hash:hash,created_at:Some(created_at)})
         }.await;
         match result {
-            Ok(view)=>{tx.commit().await.map_err(|_|SafeError::new("OUTCOME_UNKNOWN"))?;Ok(view)},
+            Ok(view)=>{tx.commit().await.map_err(|_|SafeError::new("OUTCOME_UNKNOWN"))?;fault_point("after_commit").await.map_err(|_|SafeError::new("OUTCOME_UNKNOWN"))?;Ok(view)},
             Err(error)=>{tx.rollback().await.map_err(|_|SafeError::new("OUTCOME_UNKNOWN"))?;Err(error)}
         }
     }

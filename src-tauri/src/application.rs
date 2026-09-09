@@ -6,6 +6,7 @@ use tokio::sync::{mpsc,oneshot,Mutex};
 type OperationKey=(String,String,String);
 struct Operation {key:OperationKey,status:&'static str}
 enum WriteCommand {
+    Claim(OperationKey,Instant,oneshot::Sender<Result<(),SafeError>>),
     Save(SaveRequest,bool,Instant,oneshot::Sender<Result<ConfigView,SafeError>>),
     Shutdown(oneshot::Sender<()>)
 }
@@ -21,6 +22,10 @@ impl ConfigService {
         tokio::spawn(async move {
             while let Some(command)=receiver.recv().await {
                 match command {
+                    WriteCommand::Claim(key,deadline,response)=>{
+                        let result=if Instant::now()>deadline{Err(SafeError::new("DB_BUSY"))}else{writer.claim_operation(&key.0,&key.1,&key.2).await};
+                        let _=response.send(result);
+                    },
                     WriteCommand::Save(request,update,deadline,response)=>{
                         let result=if Instant::now()>deadline {Err(SafeError::new("DB_BUSY"))}else{writer.save_checked(request,update).await};
                         let _=response.send(result);
@@ -49,18 +54,26 @@ impl ConfigService {
         let service=self.clone();let (response,result)=oneshot::channel();
         tokio::spawn(async move {
             let result=service.run_submission(request,update).await;
-            let status=match &result {Ok(_)=>"committed",Err(e) if e.code=="OUTCOME_UNKNOWN"=>"unknown",Err(_)=>"rejected"};
+            let status=match &result {Ok(_)=>"committed",Err(e) if matches!(e.code.as_str(),"OUTCOME_UNKNOWN"|"OPERATION_REUSED")=>"unknown",Err(_)=>"rejected"};
             if let Some(op)=service.operations.lock().await.iter_mut().find(|op|op.key==key){op.status=status;}
             let _=response.send(result);
         });
         result.await.map_err(|_|SafeError::new("OUTCOME_UNKNOWN"))?
     }
     async fn run_submission(&self,mut request:SaveRequest,update:bool)->Result<ConfigView,SafeError>{
-        if update{validate_update(&mut request)?;}else{validate_create(&mut request)?;}
         let deadline=Instant::now()+Duration::from_secs(10);
+        let (claimed,claim_result)=oneshot::channel();
+        {
+            let admission=tokio::time::timeout_at(tokio::time::Instant::from_std(deadline),self.sender.lock()).await.map_err(|_|SafeError::new("DB_BUSY"))?;
+            let sender=admission.as_ref().ok_or_else(||SafeError::new("CLOSED"))?;
+            let key=(request.workspace_id.clone(),request.config_id.clone(),request.correlation_id.clone());
+            tokio::time::timeout_at(tokio::time::Instant::from_std(deadline),sender.send(WriteCommand::Claim(key,deadline,claimed))).await.map_err(|_|SafeError::new("DB_BUSY"))?.map_err(|_|SafeError::new("CLOSED"))?;
+        }
+        claim_result.await.map_err(|_|SafeError::new("OUTCOME_UNKNOWN"))??;
+        if update{validate_update(&mut request)?;}else{validate_create(&mut request)?;}
         let (response,result)=oneshot::channel();
         {
-            let admission=self.sender.lock().await;
+            let admission=tokio::time::timeout_at(tokio::time::Instant::from_std(deadline),self.sender.lock()).await.map_err(|_|SafeError::new("DB_BUSY"))?;
             let sender=admission.as_ref().ok_or_else(||SafeError::new("CLOSED"))?;
             tokio::time::timeout_at(tokio::time::Instant::from_std(deadline),sender.send(WriteCommand::Save(request,update,deadline,response))).await.map_err(|_|SafeError::new("DB_BUSY"))?.map_err(|_|SafeError::new("CLOSED"))?;
         }
