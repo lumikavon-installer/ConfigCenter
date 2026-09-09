@@ -44,7 +44,7 @@ Plans:
 
 **Wave 2** *(blocked on Wave 1 completion)*
 
-- [ ] 01-02-PLAN.md: 每次接受保存的新修订、事务并发拒绝、草稿恢复与崩溃原子性。
+- [x] 01-02-PLAN.md: 每次接受保存的新修订、事务并发拒绝、草稿恢复与崩溃原子性。
 
 **Wave 3** *(blocked on Wave 2 completion)*
 
@@ -182,7 +182,7 @@ SAFE-07、QUAL-02、QUAL-06 是从 Phase 1 起持续执行的实现约束，在 
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. 安全保存与重启读取 | 1/4 | In Progress|  |
+| 1. 安全保存与重启读取 | 2/4 | In Progress|  |
 | 2. 日常配置库与编辑历史 | 0/TBD | Not started | - |
 | 3. 可恢复的数据与密钥迁移 | 0/TBD | Not started | - |
 | 4. Windows 桌面常驻与健康状态 | 0/TBD | Not started | - |

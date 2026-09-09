@@ -6,7 +6,7 @@
     {
       "number": "1",
       "name": "安全保存与重启读取",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "number": "2",
@@ -44,5 +44,5 @@
     "label": "Advance to the next step",
     "reason": "Phase 1 of 7 · executing"
   },
-  "updated_at": "2026-09-09T05:26:22.609Z"
+  "updated_at": "2026-09-09T06:21:50.568Z"
 }
