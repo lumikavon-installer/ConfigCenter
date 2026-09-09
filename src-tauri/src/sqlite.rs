@@ -29,6 +29,8 @@ fn db_error(error:sqlx::Error)->SafeError {
     SafeError::new("DISK_WRITE_FAILED")
 }
 pub struct SqliteRepository { pool:SqlitePool, pub dataset_id:String }
+pub(crate) struct StoredKeyset {pub id:String,pub nonce:[u8;12],pub wrapped:Vec<u8>}
+pub(crate) struct StoredField {pub workspace:String,pub config:String,pub path:String,pub keyset:String,pub generation:u64,pub nonce:[u8;12],pub ciphertext:Vec<u8>}
 // Environment-controlled fault seams exist only in explicitly built test binaries.
 // Production saves never consult test environment variables.
 async fn fault_point(_point:&str)->Result<(),SafeError>{
@@ -46,6 +48,50 @@ async fn fault_point(_point:&str)->Result<(),SafeError>{
     Ok(())
 }
 impl SqliteRepository {
+    pub(crate) async fn encrypted_fields(&self)->Result<Vec<StoredField>,SafeError>{
+        sqlx::query("SELECT workspace_id,config_id,field_path,keyset_id,generation,nonce,ciphertext FROM secret_ciphertexts WHERE dataset_id=?").bind(&self.dataset_id).fetch_all(&self.pool).await.map_err(db_error)?.into_iter().map(|row|{
+            let nonce:Vec<u8>=row.try_get("nonce").map_err(db_error)?;let generation:i64=row.try_get("generation").map_err(db_error)?;
+            Ok(StoredField{workspace:row.try_get("workspace_id").map_err(db_error)?,config:row.try_get("config_id").map_err(db_error)?,path:row.try_get("field_path").map_err(db_error)?,keyset:row.try_get("keyset_id").map_err(db_error)?,generation:generation.try_into().map_err(|_|SafeError::new("AUTH_FAILED"))?,nonce:nonce.try_into().map_err(|_|SafeError::new("AUTH_FAILED"))?,ciphertext:row.try_get("ciphertext").map_err(db_error)?})
+        }).collect()
+    }
+    pub(crate) async fn has_keysets(&self)->Result<bool,SafeError>{Ok(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM keysets").fetch_one(&self.pool).await.map_err(db_error)?>0)}
+    pub(crate) async fn read_keyset(&self,workspace:&str)->Result<Option<StoredKeyset>,SafeError>{
+        sqlx::query("SELECT id,nonce,wrapped_dek FROM keysets WHERE dataset_id=? AND workspace_id=?").bind(&self.dataset_id).bind(workspace).fetch_optional(&self.pool).await.map_err(db_error)?.map(|row|{
+            let nonce:Vec<u8>=row.try_get("nonce").map_err(db_error)?;
+            Ok(StoredKeyset{id:row.try_get("id").map_err(db_error)?,nonce:nonce.try_into().map_err(|_|SafeError::new("AUTH_FAILED"))?,wrapped:row.try_get("wrapped_dek").map_err(db_error)?})
+        }).transpose()
+    }
+    pub(crate) async fn check_declarations(&self,request:&SaveRequest,fields:&[String])->Result<(),SafeError>{
+        let current=self.read(&request.workspace_id,&request.config_id).await?;
+        if current.as_ref().map(|v|&v.revision_id)!=request.expected_revision.as_ref(){return Err(SafeError::conflict(request.expected_revision.clone(),current.map(|v|v.revision_id)));}
+        let refs=crate::secrets::references(&request.body)?;
+        let previous=current.as_ref().map(|v|crate::secrets::references(&v.body)).transpose()?.unwrap_or_default();
+        if refs!=previous{return Err(SafeError::new("SECRET_BOUNDARY"));}
+        if fields.iter().any(|field|previous.keys().any(|old|field==old||field.starts_with(&(old.clone()+"/"))||old.starts_with(&(field.clone()+"/")))){return Err(SafeError::new("SECRET_BOUNDARY"));}
+        let history:Vec<String>=sqlx::query_scalar("SELECT r.body FROM config_revisions r JOIN configs c ON c.id=r.config_id WHERE c.dataset_id=? AND c.workspace_id=? AND c.id=?").bind(&self.dataset_id).bind(&request.workspace_id).bind(&request.config_id).fetch_all(&self.pool).await.map_err(db_error)?;
+        for body in history {
+            let tree:serde_json::Value=serde_json::from_str(&body).map_err(|_|SafeError::new("STORAGE_CORRUPT"))?;
+            for field in fields {
+                if tree.pointer(field).is_some(){return Err(SafeError::new("HISTORICAL_PLAINTEXT"));}
+                // A historical scalar at an ancestor cannot be relabelled as a secret subtree.
+                let mut prefix=String::new();
+                for part in field.split('/').skip(1){prefix.push('/');prefix.push_str(part);if tree.pointer(&prefix).is_some_and(|node|!node.is_object()&&!node.is_array()){return Err(SafeError::new("HISTORICAL_PLAINTEXT"));}}
+            }
+        }Ok(())
+    }
+    pub(crate) async fn reserve_nonce(&self,domain:crate::crypto::NonceDomain)->Result<crate::crypto::ReservedNonce,SafeError>{
+        if !matches!(domain.purpose.as_str(),crate::crypto::WRAP|crate::crypto::FIELD)||domain.key.len()>128{return Err(SafeError::new("VALIDATION_FAILED"));}
+        for _ in 0..3 {
+            let mut bytes=[0u8;12];getrandom::fill(&mut bytes).map_err(|_|SafeError::new("RNG_ERROR"))?;
+            let id=new_id()?;
+            match sqlx::query("INSERT INTO crypto_nonce_reservations(id,key_domain,purpose,nonce) VALUES(?,?,?,?)").bind(&id).bind(&domain.key).bind(&domain.purpose).bind(bytes.as_slice()).execute(&self.pool).await {
+                Ok(_)=>{fault_point("after_nonce_reservation").await?;return Ok(crate::crypto::ReservedNonce{id,domain,bytes});},
+                Err(error) if error.as_database_error().is_some_and(|e|e.is_unique_violation())=>continue,
+                Err(error)=>return Err(db_error(error)),
+            }
+        }
+        Err(SafeError::new("RNG_ERROR"))
+    }
     pub async fn open_checked(path:&Path)->Result<Self,SafeError>{
         if !path.is_absolute()||path.to_string_lossy().starts_with("\\\\"){return Err(SafeError::new("ACCESS_DENIED"));}
         std::fs::create_dir_all(path.parent().ok_or_else(||SafeError::new("ACCESS_DENIED"))?).map_err(|_|SafeError::new("DISK_WRITE_FAILED"))?;
@@ -80,9 +126,33 @@ impl SqliteRepository {
         Ok(())
     }
     pub async fn save_checked(&self,request:SaveRequest,update:bool)->Result<ConfigView,SafeError>{
+        self.save_transaction(request,update,None).await
+    }
+    pub(crate) async fn save_with_secrets(&self,request:SaveRequest,prepared:crate::secrets::PreparedSecrets)->Result<ConfigView,SafeError>{
+        let update=request.expected_revision.is_some();self.save_transaction(request,update,Some(prepared)).await
+    }
+    async fn save_transaction(&self,request:SaveRequest,update:bool,prepared:Option<crate::secrets::PreparedSecrets>)->Result<ConfigView,SafeError>{
         let revision=new_id()?;let hash=content_hash(&request.body);
         let mut tx=self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_error)?;
+        let mut validity=if let Some(prepared)=&prepared{Some(prepared.validity.lock().await)}else{None};
         let result=async {
+        if prepared.is_none(){
+            let proposed=crate::secrets::references(&request.body)?;
+            let old:Option<String>=sqlx::query_scalar("SELECT r.body FROM config_revisions r JOIN configs c ON c.current_revision_id=r.id WHERE c.id=? AND c.workspace_id=? AND c.dataset_id=?").bind(&request.config_id).bind(&request.workspace_id).bind(&self.dataset_id).fetch_optional(&mut *tx).await.map_err(db_error)?;
+            let previous=old.as_deref().map(crate::secrets::references).transpose()?.unwrap_or_default();
+            if proposed!=previous{return Err(SafeError::new("SECRET_BOUNDARY"));}
+        }
+        if let (Some(prepared),Some(validity))=(&prepared,&mut validity){
+            if validity.status!=crate::secrets::RequestStatus::Preparing||validity.created.elapsed()>=Duration::from_secs(300)||validity.epoch!=prepared.epoch.load(std::sync::atomic::Ordering::SeqCst){return Err(SafeError::new("SECRET_STALE"));}
+            let winner:Option<String>=sqlx::query_scalar("SELECT id FROM keysets WHERE workspace_id=?").bind(&request.workspace_id).fetch_optional(&mut *tx).await.map_err(db_error)?;
+            if winner.as_ref().is_some_and(|id|id!=&prepared.keyset){return Err(SafeError::new("KEYSET_RACE"));}
+            validity.status=crate::secrets::RequestStatus::Committing;
+            if let Some(wrap)=&prepared.wrap {
+                if winner.is_some(){return Err(SafeError::new("KEYSET_RACE"));}
+                sqlx::query("INSERT INTO keysets(id,dataset_id,workspace_id,root_version,wrap_domain,reservation_id,nonce,wrapped_dek) VALUES(?,?,?,1,?,?,?,?)").bind(&prepared.keyset).bind(&self.dataset_id).bind(&request.workspace_id).bind(&wrap.domain.key).bind(&wrap.reservation_id).bind(wrap.nonce.as_slice()).bind(&wrap.ciphertext).execute(&mut *tx).await.map_err(db_error)?;
+                fault_point("after_keyset").await?;
+            }else if winner.is_none(){return Err(SafeError::new("AUTH_FAILED"));}
+        }
         fault_point("before_write").await?;
         let reused:i64=sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE dataset_id=? AND config_id=? AND correlation_id=?").bind(&self.dataset_id).bind(&request.config_id).bind(&request.correlation_id).fetch_one(&mut *tx).await.map_err(db_error)?;
         if reused!=0{return Err(SafeError::new("OPERATION_REUSED"));}
@@ -95,6 +165,16 @@ impl SqliteRepository {
             sqlx::query("INSERT INTO configs(id,dataset_id,workspace_id,name,format,current_revision_id) VALUES(?,?,?,?,'json',?)").bind(&request.config_id).bind(&self.dataset_id).bind(&request.workspace_id).bind(&request.name).bind(&revision).execute(&mut *tx).await.map_err(db_error)?;None
         };
         fault_point("after_config").await?;
+        if let Some(prepared)=&prepared {
+            for field in &prepared.fields {
+                let reference=&field.reference;let envelope=&field.envelope;
+                if reference.config_id!=request.config_id||reference.keyset_id!=prepared.keyset||envelope.domain.purpose!=crate::crypto::FIELD{return Err(SafeError::new("AUTH_FAILED"));}
+                sqlx::query("INSERT INTO secret_ciphertexts(id,dataset_id,workspace_id,config_id,field_path,keyset_id,generation,field_domain,reservation_id,nonce,ciphertext) VALUES(?,?,?,?,?,?,1,?,?,?,?)").bind(&reference.id).bind(&self.dataset_id).bind(&request.workspace_id).bind(&request.config_id).bind(&reference.field_path).bind(&prepared.keyset).bind(&envelope.domain.key).bind(&envelope.reservation_id).bind(envelope.nonce.as_slice()).bind(&envelope.ciphertext).execute(&mut *tx).await.map_err(db_error)?;
+                fault_point("after_ciphertext").await?;
+                sqlx::query("INSERT INTO secret_bindings(config_id,field_path,secret_id,keyset_id,generation) VALUES(?,?,?,?,1)").bind(&request.config_id).bind(&reference.field_path).bind(&reference.id).bind(&prepared.keyset).execute(&mut *tx).await.map_err(db_error)?;
+                fault_point("after_binding").await?;
+            }
+        }
         sqlx::query("INSERT INTO config_revisions(id,config_id,parent_revision_id,body,body_hash) VALUES(?,?,?,?,?)").bind(&revision).bind(&request.config_id).bind(&parent).bind(&request.body).bind(&hash).execute(&mut *tx).await.map_err(db_error)?;
         fault_point("after_revision").await?;
         sqlx::query("INSERT INTO audit_events(id,dataset_id,config_id,correlation_id,revision_id,parent_revision_id,body_hash,actor,action,result,source) VALUES(?,?,?,?,?,?,?,'desktop',?,'committed','application')").bind(new_id()?).bind(&self.dataset_id).bind(&request.config_id).bind(&request.correlation_id).bind(&revision).bind(&parent).bind(&hash).bind(if update{"update"}else{"create"}).execute(&mut *tx).await.map_err(db_error)?;

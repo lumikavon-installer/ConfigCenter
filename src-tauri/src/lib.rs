@@ -3,16 +3,84 @@ compile_error!("native-test controls must never be compiled into release artifac
 pub mod domain;
 pub mod application;
 pub mod sqlite;
+pub mod vault;
+pub mod crypto;
+pub mod secrets;
 use application::ConfigService;
 use domain::*;
-use std::sync::{Mutex,atomic::{AtomicBool,Ordering}};
+use std::sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}};
 use tauri::{Emitter,Manager,Webview,WebviewWindow,WebviewWindowBuilder,WebviewUrl,State};
 
 pub struct CoreState { pub service:ConfigService, owned:Mutex<Option<WebviewWindow>>, exiting:AtomicBool,
+    secrets:Arc<secrets::SecretRequestService>,trusted:Mutex<Option<TrustedWindow>>,secret_open:AtomicBool,
     #[cfg(feature="native-test")]
     peer:Mutex<Option<WebviewWindow>>,
     #[cfg(feature="native-test")]
     test_writers:Mutex<std::collections::HashSet<String>>,
+    #[cfg(feature="native-test")]
+    test_canaries:Mutex<Vec<zeroize::Zeroizing<String>>>,
+}
+struct TrustedWindow {window:WebviewWindow,handle:String,owner:u64,result:Option<tokio::sync::oneshot::Sender<Result<ConfigView,SafeError>>>}
+fn secret_origin(url:&tauri::Url)->bool{
+    let mut main=url.clone();if main.path()!="/secret-entry.html"{return false;}main.set_path("/index.html");local_origin(&main)
+}
+fn trusted_caller(webview:&Webview,state:&CoreState)->Result<(String,u64),SafeError>{
+    let guard=state.trusted.lock().map_err(|_|SafeError::new("ACCESS_DENIED"))?;
+    let trusted=guard.as_ref().ok_or_else(||SafeError::new("ACCESS_DENIED"))?;
+    let caller=webview.window().hwnd().map_err(|_|SafeError::new("ACCESS_DENIED"))?;
+    let owned=trusted.window.hwnd().map_err(|_|SafeError::new("ACCESS_DENIED"))?;
+    if webview.label()!="secret-entry"||webview.window().label()!="secret-entry"||!webview.url().is_ok_and(|url|secret_origin(&url))||caller!=owned{return Err(SafeError::new("ACCESS_DENIED"));}
+    Ok((trusted.handle.clone(),trusted.owner))
+}
+fn finish_secret(state:&CoreState,handle:&str,result:Result<ConfigView,SafeError>){
+    if let Ok(mut guard)=state.trusted.lock(){
+        if !guard.as_ref().is_some_and(|trusted|trusted.handle==handle){return;}
+        if let Some(mut trusted)=guard.take(){if let Some(response)=trusted.result.take(){let _=response.send(result);}let _=trusted.window.destroy();}
+    }
+    state.secret_open.store(false,Ordering::SeqCst);
+    if let Ok(owned)=state.owned.lock(){if let Some(main)=owned.as_ref(){let _=main.set_focus();}}
+}
+#[tauri::command]
+async fn begin_secret_save(webview:Webview,state:State<'_,CoreState>,app:tauri::AppHandle,declaration:secrets::Declaration)->Result<ConfigView,SafeError>{
+    authorize(&webview,&state)?;
+    if state.secret_open.swap(true,Ordering::SeqCst){return Err(SafeError::new("DB_BUSY"));}
+    let built=WebviewWindowBuilder::new(&app,"secret-entry",WebviewUrl::App("secret-entry.html".into())).title("录入秘密 · ConfigCenter").inner_size(560.,640.).min_inner_size(320.,400.).visible(false).on_navigation(secret_origin).on_new_window(|_,_|tauri::webview::NewWindowResponse::Deny).on_page_load(|window,payload|{
+        #[cfg(feature="native-test")]
+        if payload.event()==tauri::webview::PageLoadEvent::Finished&&std::env::var("CONFIGCENTER_NATIVE_SCENARIO").as_deref()==Ok("secrets"){let _=window.eval(include_str!("../../scripts/native-secret-entry.js"));}
+        #[cfg(not(feature="native-test"))]
+        let _=(window,payload);
+    }).build();
+    let window=match built{Ok(window)=>window,Err(_)=>{state.secret_open.store(false,Ordering::SeqCst);return Err(SafeError::new("ACCESS_DENIED"));}};
+    let owner=match window.hwnd(){Ok(hwnd)=>hwnd.0 as usize as u64,Err(_)=>{let _=window.destroy();state.secret_open.store(false,Ordering::SeqCst);return Err(SafeError::new("ACCESS_DENIED"));}};
+    let handle=match state.secrets.begin(declaration,owner).await{Ok(handle)=>handle,Err(error)=>{let _=window.destroy();state.secret_open.store(false,Ordering::SeqCst);return Err(error);}};
+    let(response,result)=tokio::sync::oneshot::channel();
+    *state.trusted.lock().map_err(|_|SafeError::new("ACCESS_DENIED"))?=Some(TrustedWindow{window:window.clone(),handle:handle.clone(),owner,result:Some(response)});
+    let expiry_app=app.clone();
+    tauri::async_runtime::spawn(async move{
+        tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+        let state=expiry_app.state::<CoreState>();
+        if state.secrets.cancel(&handle,owner).await.is_ok(){finish_secret(&state,&handle,Err(SafeError::new("SECRET_STALE")));}
+    });
+    let _=window.show();let _=window.set_focus();
+    result.await.map_err(|_|SafeError::new("OUTCOME_UNKNOWN"))?
+}
+#[tauri::command]
+async fn claim_secret_request(webview:Webview,state:State<'_,CoreState>)->Result<secrets::ClaimedRequest,SafeError>{
+    let(handle,owner)=trusted_caller(&webview,&state)?;state.secrets.claim(&handle,owner).await
+}
+#[tauri::command]
+async fn submit_secret_save(webview:Webview,state:State<'_,CoreState>,input:secrets::PrivateInput)->Result<(),SafeError>{
+    let(handle,owner)=trusted_caller(&webview,&state)?;
+    if input.handle!=handle{return Err(SafeError::new("ACCESS_DENIED"));}
+    #[cfg(feature="native-test")]
+    if std::env::var("CONFIGCENTER_NATIVE_SCENARIO").as_deref()==Ok("secrets") {state.test_canaries.lock().map_err(|_|SafeError::new("ACCESS_DENIED"))?.extend(input.values.iter().cloned().map(zeroize::Zeroizing::new));}
+    let result=state.secrets.submit(input,owner).await;let safe=result.as_ref().map(|_|()).map_err(Clone::clone);
+    finish_secret(&state,&handle,result);safe
+}
+#[tauri::command]
+async fn cancel_secret_save(webview:Webview,state:State<'_,CoreState>,handle:Option<String>)->Result<(),SafeError>{
+    let(owned,owner)=trusted_caller(&webview,&state)?;if handle.as_ref().is_some_and(|handle|handle!=&owned){return Err(SafeError::new("ACCESS_DENIED"));}
+    state.secrets.cancel(&owned,owner).await?;finish_secret(&state,&owned,Err(SafeError::new("SECRET_CANCELLED")));Ok(())
 }
 fn local_origin(url:&tauri::Url)->bool {
     let bundled=url.scheme()=="http"&&url.host_str()==Some("tauri.localhost")&&url.port().is_none();
@@ -82,9 +150,19 @@ async fn native_test_report(webview:Webview,state:State<'_,CoreState>,app:tauri:
         let id=report["configId"].as_str().ok_or_else(||SafeError::new("VALIDATION_FAILED"))?;
         let view=state.service.read_config(&workspace.id,id).await?.ok_or_else(||SafeError::new("READ_FAILED"))?;
         let evidence=state.service.connection_evidence().await?;
-        let passed=view.revision_id==report["revisionId"].as_str().unwrap_or("")&&view.body_hash==report["bodyText"].as_str().unwrap_or("")&&view.body=="{}";
+        let secret_scenario=scenario.starts_with("secrets");
+        if secret_scenario{state.secrets.authenticate_stored().await?;}
+        let passed=view.revision_id==report["revisionId"].as_str().unwrap_or("")&&view.body_hash==report["bodyText"].as_str().unwrap_or("")&&if secret_scenario{view.body.contains("$configcenter.secretRef")}else{view.body=="{}"};
         output=serde_json::json!({"pid":std::process::id(),"scenario":scenario,"passed":passed,"uiSaveActions":report["uiSaveActions"],"configId":view.config_id,"revisionId":view.revision_id,"bodyHash":view.body_hash,"datasetId":view.dataset_id,"connection":evidence,"uiAssertions":report["assertions"]});
         output["nativeWriteCallers"]=serde_json::json!(state.test_writers.lock().map_err(|_|SafeError::new("ACCESS_DENIED"))?.len());
+        if secret_scenario {
+            let canaries=state.test_canaries.lock().map_err(|_|SafeError::new("ACCESS_DENIED"))?;
+            let safe_bytes=serde_json::to_vec(&view).map_err(|_|SafeError::new("VALIDATION_FAILED"))?;
+            let dataset=std::path::PathBuf::from(std::env::var("CONFIGCENTER_NATIVE_DATASET").map_err(|_|SafeError::new("ACCESS_DENIED"))?);
+            let mut scan=!safe_bytes.windows(17).any(|part|part==b"CC_NATIVE_CANARY_");
+            for suffix in ["","-wal","-shm"] {let file=std::path::PathBuf::from(format!("{}{suffix}",dataset.display()));if let Ok(bytes)=std::fs::read(file){scan&=!bytes.windows(b"CC_NATIVE_CANARY_".len()).any(|part|part==b"CC_NATIVE_CANARY_");for canary in canaries.iter(){scan&=!bytes.windows(canary.len()).any(|part|part==canary.as_bytes());}}}
+            output["canaryScan"]=serde_json::json!(scan);output["trustedSubmit"]=serde_json::json!(!canaries.is_empty());output["authenticated"]=serde_json::json!(true);if !scan{output["passed"]=serde_json::json!(false);}
+        }
     }
     let path=std::env::var("CONFIGCENTER_NATIVE_REPORT").map_err(|_|SafeError::new("ACCESS_DENIED"))?;
     std::fs::write(path,serde_json::to_vec_pretty(&output).map_err(|_|SafeError::new("VALIDATION_FAILED"))?).map_err(|_|SafeError::new("DISK_WRITE_FAILED"))?;
@@ -94,20 +172,25 @@ async fn native_test_report(webview:Webview,state:State<'_,CoreState>,app:tauri:
 pub fn run() {
     let builder=tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|app,_,_|{if let Some(window)=app.get_webview_window("main"){let _=window.set_focus();}}));
     #[cfg(feature="native-test")]
-    let builder=builder.invoke_handler(tauri::generate_handler![list_workspaces,list_configs,read_config,create_config,update_config,exit_app,native_test_report]);
+    let builder=builder.invoke_handler(tauri::generate_handler![list_workspaces,list_configs,read_config,create_config,update_config,exit_app,begin_secret_save,claim_secret_request,submit_secret_save,cancel_secret_save,native_test_report]);
     #[cfg(not(feature="native-test"))]
-    let builder=builder.invoke_handler(tauri::generate_handler![list_workspaces,list_configs,read_config,create_config,update_config,exit_app]);
+    let builder=builder.invoke_handler(tauri::generate_handler![list_workspaces,list_configs,read_config,create_config,update_config,exit_app,begin_secret_save,claim_secret_request,submit_secret_save,cancel_secret_save]);
     let app=builder.setup(|app|{
         // The first registered plugin has already acquired process ownership.
         let path=app.path().app_local_data_dir()?.join("development-v1").join("store.sqlite");
         #[cfg(feature="native-test")]
         let path=std::env::var("CONFIGCENTER_NATIVE_DATASET").map(std::path::PathBuf::from).unwrap_or(path);
         let service=tauri::async_runtime::block_on(ConfigService::open(&path))?;
+        let secrets=Arc::new(secrets::SecretRequestService::new(service.clone(),Arc::new(vault::WindowsCredentialVault)));
+        tauri::async_runtime::block_on(secrets.authenticate_stored())?;
         app.manage(CoreState{service,owned:Mutex::new(None),exiting:AtomicBool::new(false),
+            secrets,trusted:Mutex::new(None),secret_open:AtomicBool::new(false),
             #[cfg(feature="native-test")]
             peer:Mutex::new(None),
             #[cfg(feature="native-test")]
             test_writers:Mutex::new(std::collections::HashSet::new()),
+            #[cfg(feature="native-test")]
+            test_canaries:Mutex::new(Vec::new()),
         });
         #[cfg(feature="native-test")]
         if std::env::var_os("CONFIGCENTER_NATIVE_SCENARIO").is_some(){app.add_capability(r#"{"identifier":"native-test-only","windows":["main"],"permissions":["allow-native-test-report"]}"#)?;}
@@ -136,8 +219,15 @@ pub fn run() {
         Ok(())
     }).build(tauri::generate_context!()).expect("ConfigCenter startup failed");
     app.run(|app,event|{match event {
-        tauri::RunEvent::WindowEvent{event:tauri::WindowEvent::CloseRequested{api,..},..}=>{
-            api.prevent_close();if let Some(window)=app.get_webview_window("main"){let _=window.emit("configcenter:close-requested",());}
+        tauri::RunEvent::WindowEvent{label,event:tauri::WindowEvent::CloseRequested{api,..},..}=>{
+            api.prevent_close();
+            if label=="secret-entry"{
+                let app=app.clone();tauri::async_runtime::spawn(async move{
+                    let state=app.state::<CoreState>();
+                    let identity=state.trusted.lock().ok().and_then(|guard|guard.as_ref().map(|t|(t.handle.clone(),t.owner)));
+                    if let Some((handle,owner))=identity{if state.secrets.cancel(&handle,owner).await.is_ok(){finish_secret(&state,&handle,Err(SafeError::new("SECRET_CANCELLED")));}}
+                });
+            }else if let Some(window)=app.get_webview_window("main"){let _=window.emit("configcenter:close-requested",());}
         },
         tauri::RunEvent::ExitRequested{api,..}=>{if !app.state::<CoreState>().exiting.load(Ordering::SeqCst){api.prevent_exit();}},
         _=>{}

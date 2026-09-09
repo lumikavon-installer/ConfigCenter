@@ -1,4 +1,4 @@
-param([ValidateSet('tracer','editor','conflict','outcomes','crash')][string]$Scenario='tracer',[switch]$NoBuild)
+param([ValidateSet('tracer','editor','conflict','outcomes','crash','secrets')][string]$Scenario='tracer',[switch]$NoBuild)
 $ErrorActionPreference='Stop'
 $taskRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 Set-Location -LiteralPath $taskRoot
@@ -7,7 +7,7 @@ New-Item -ItemType Directory -Path $artifactRoot -Force | Out-Null
 $exe=Join-Path $taskRoot 'src-tauri/target/debug/configcenter.exe'
 $receipt=Join-Path $artifactRoot 'native-build.json'
 function Get-SourceFingerprint {
-    $paths=@('package.json','package-lock.json','rust-toolchain.toml','vite.config.ts','tsconfig.json','index.html')
+    $paths=@('package.json','package-lock.json','rust-toolchain.toml','vite.config.ts','tsconfig.json','index.html','secret-entry.html')
     $paths+=Get-ChildItem -LiteralPath (Join-Path $taskRoot 'src') -Recurse -File | ForEach-Object { $_.FullName.Substring($taskRoot.Length+1) }
     foreach($folder in @('src-tauri/src','src-tauri/tests','src-tauri/migrations','src-tauri/capabilities','src-tauri/permissions','scripts')) {
         if(Test-Path -LiteralPath (Join-Path $taskRoot $folder)) { $paths+=Get-ChildItem -LiteralPath (Join-Path $taskRoot $folder) -Recurse -File | ForEach-Object { $_.FullName.Substring($taskRoot.Length+1) } }
@@ -77,6 +77,14 @@ $first=Invoke-OwnedNative 'tracer-create'
 $second=Invoke-OwnedNative 'tracer-reopen'
 if($first.uiSaveActions -ne 1 -or $first.pid -eq $second.pid -or $first.configId -ne $second.configId -or $first.revisionId -ne $second.revisionId -or $first.bodyHash -ne $second.bodyHash){throw 'UI save/reopen identity mismatch'}
 $runs=@($first,$second)
+if($Scenario -eq 'secrets'){
+    $saved=Invoke-OwnedNative 'secrets'
+    foreach($assertion in @('main-cannot-claim-submit-cancel','metadata-begin-allowed','trusted-save-committed','ordinary-dom-no-canary')){if($saved.uiAssertions -notcontains $assertion){throw "Missing secret assertion: $assertion"}}
+    if(!$saved.trustedSubmit -or !$saved.canaryScan){throw 'Missing native secret submission/canary proof'}
+    $reopened=Invoke-OwnedNative 'secrets-reopen'
+    if(!$reopened.authenticated -or $saved.pid -eq $reopened.pid -or $saved.revisionId -ne $reopened.revisionId -or $saved.bodyHash -ne $reopened.bodyHash){throw 'Missing native authenticated reopen'}
+    $runs+=@($saved,$reopened)
+}
 if($Scenario -eq 'outcomes'){
     foreach($step in @('outcomes-before','outcomes-after')){
         $outcome=Invoke-OwnedNative $step

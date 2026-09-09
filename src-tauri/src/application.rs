@@ -6,13 +6,15 @@ use tokio::sync::{mpsc,oneshot,Mutex};
 type OperationKey=(String,String,String);
 struct Operation {key:OperationKey,status:&'static str}
 enum WriteCommand {
+    Secret(SaveRequest,crate::secrets::PreparedSecrets,Instant,oneshot::Sender<Result<ConfigView,SafeError>>),
+    Reserve(crate::crypto::NonceDomain,Instant,oneshot::Sender<Result<crate::crypto::ReservedNonce,SafeError>>),
     Claim(OperationKey,Instant,oneshot::Sender<Result<(),SafeError>>),
     Save(SaveRequest,bool,Instant,oneshot::Sender<Result<ConfigView,SafeError>>),
     Shutdown(oneshot::Sender<()>)
 }
 #[derive(Clone)]
 pub struct ConfigService {
-    repository:Arc<SqliteRepository>,sender:Arc<Mutex<Option<mpsc::Sender<WriteCommand>>>>,
+    pub(crate) repository:Arc<SqliteRepository>,sender:Arc<Mutex<Option<mpsc::Sender<WriteCommand>>>>,
     operations:Arc<Mutex<VecDeque<Operation>>>,
 }
 impl ConfigService {
@@ -22,6 +24,14 @@ impl ConfigService {
         tokio::spawn(async move {
             while let Some(command)=receiver.recv().await {
                 match command {
+                    WriteCommand::Secret(request,prepared,deadline,response)=>{
+                        let result=if Instant::now()>deadline{Err(SafeError::new("DB_BUSY"))}else{writer.save_with_secrets(request,prepared).await};
+                        let _=response.send(result);
+                    },
+                    WriteCommand::Reserve(domain,deadline,response)=>{
+                        let result=if Instant::now()>deadline{Err(SafeError::new("DB_BUSY"))}else{writer.reserve_nonce(domain).await};
+                        let _=response.send(result);
+                    },
                     WriteCommand::Claim(key,deadline,response)=>{
                         let result=if Instant::now()>deadline{Err(SafeError::new("DB_BUSY"))}else{writer.claim_operation(&key.0,&key.1,&key.2).await};
                         let _=response.send(result);
@@ -80,6 +90,28 @@ impl ConfigService {
         result.await.map_err(|_|SafeError::new("OUTCOME_UNKNOWN"))?
     }
     pub async fn create_config(&self,request:SaveRequest)->Result<ConfigView,SafeError>{self.submit(request,false).await}
+    pub fn dataset_id(&self)->&str{&self.repository.dataset_id}
+    pub(crate) async fn claim_secret_operation(&self,request:&SaveRequest)->Result<(),SafeError>{
+        let deadline=Instant::now()+Duration::from_secs(10);let(response,result)=oneshot::channel();
+        {let guard=self.sender.lock().await;let sender=guard.as_ref().ok_or_else(||SafeError::new("CLOSED"))?;
+        tokio::time::timeout_at(tokio::time::Instant::from_std(deadline),sender.send(WriteCommand::Claim((request.workspace_id.clone(),request.config_id.clone(),request.correlation_id.clone()),deadline,response))).await.map_err(|_|SafeError::new("DB_BUSY"))?.map_err(|_|SafeError::new("CLOSED"))?;}
+        result.await.map_err(|_|SafeError::new("OUTCOME_UNKNOWN"))?
+    }
+    pub(crate) async fn save_secrets(&self,request:SaveRequest,prepared:crate::secrets::PreparedSecrets)->Result<ConfigView,SafeError>{
+        let deadline=Instant::now()+Duration::from_secs(10);let(response,result)=oneshot::channel();
+        {let guard=self.sender.lock().await;let sender=guard.as_ref().ok_or_else(||SafeError::new("CLOSED"))?;
+        tokio::time::timeout_at(tokio::time::Instant::from_std(deadline),sender.send(WriteCommand::Secret(request,prepared,deadline,response))).await.map_err(|_|SafeError::new("DB_BUSY"))?.map_err(|_|SafeError::new("CLOSED"))?;}
+        result.await.map_err(|_|SafeError::new("OUTCOME_UNKNOWN"))?
+    }
+    pub async fn reserve_nonce(&self,domain:crate::crypto::NonceDomain)->Result<crate::crypto::ReservedNonce,SafeError>{
+        let deadline=Instant::now()+Duration::from_secs(10);let (response,result)=oneshot::channel();
+        {
+            let admission=tokio::time::timeout_at(tokio::time::Instant::from_std(deadline),self.sender.lock()).await.map_err(|_|SafeError::new("DB_BUSY"))?;
+            let sender=admission.as_ref().ok_or_else(||SafeError::new("CLOSED"))?;
+            tokio::time::timeout_at(tokio::time::Instant::from_std(deadline),sender.send(WriteCommand::Reserve(domain,deadline,response))).await.map_err(|_|SafeError::new("DB_BUSY"))?.map_err(|_|SafeError::new("CLOSED"))?;
+        }
+        result.await.map_err(|_|SafeError::new("OUTCOME_UNKNOWN"))?
+    }
     pub async fn update_config(&self,request:SaveRequest)->Result<ConfigView,SafeError>{self.submit(request,true).await}
     pub async fn list_workspaces(&self)->Result<Vec<Workspace>,SafeError>{self.repository.list_workspaces().await}
     pub async fn list_configs(&self,space:&str)->Result<Vec<ConfigView>,SafeError>{self.repository.list_configs(space).await}

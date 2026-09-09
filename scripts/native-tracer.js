@@ -78,6 +78,24 @@
       }
       assertions.push('unknown-blocks-write','unknown-preserves-submitted-draft');
     }
+    if(__SCENARIO__==='secrets'){
+      stage='main-secret-denial';
+      for(const command of ['claim_secret_request','submit_secret_save','cancel_secret_save']){
+        let denied=false;
+        try{await window.__TAURI_INTERNALS__.invoke(command,{handle:'00000000000000000000000000000000',input:{handle:'00000000000000000000000000000000',values:[]}});}
+        catch(error){denied=error?.code==='ACCESS_DENIED'||String(error).includes('not allowed');}
+        if(!denied)throw Error('MAIN_SECRET_COMMAND_NOT_DENIED');
+      }
+      assertions.push('main-cannot-claim-submit-cancel');
+      const input=await until(()=>document.getElementById('secret-paths'));
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'/credential');input.dispatchEvent(new Event('input',{bubbles:true}));
+      await until(()=>!document.getElementById('declare-secret').disabled);
+      const base=document.querySelector('[data-revision]').dataset.revision;
+      stage='trusted-save';await click('declare-secret');
+      await until(()=>document.querySelector('[data-save-state="saved"]')&&document.querySelector('[data-revision]').dataset.revision!==base);
+      if(document.body.textContent.includes('CC_NATIVE_CANARY_'))throw Error('MAIN_CANARY_LEAK');
+      assertions.push('metadata-begin-allowed','trusted-save-committed','ordinary-dom-no-canary');
+    }
     if(__SCENARIO__==='conflict'||__SCENARIO__==='conflict-peer'){
       stage='two-window-conflict';
       const view=document.querySelector('[data-current-config]');

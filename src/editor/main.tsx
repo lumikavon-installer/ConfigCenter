@@ -29,6 +29,17 @@ const safeMessages: Record<string,string> = {
   VALIDATION_FAILED: '无法准备保存。草稿仍保留，请检查输入后重试。',
   SECRET_BOUNDARY: '普通编辑器不能提交秘密值或伪造引用。请等待可信秘密录入功能。',
   UNSUPPORTED: '此操作尚未开放。',
+  SECRET_INPUT:'请录入已声明字段的秘密值，或取消本次保存。',
+  DRAFT_PLAINTEXT:'此字段已在普通编辑器中出现。请放弃该草稿，并从新建配置的专用秘密入口重新录入；这不会清除此前的暴露。',
+  HISTORICAL_PLAINTEXT:'此字段曾以明文保存，不能直接提升为秘密。请新建配置并在首次保存前声明秘密；还须显式清理旧配置历史。当前版本不提供历史清理功能，旧历史仍保留明文。',
+  VAULT_LOCKED:'系统密钥存储已锁定，无法保存秘密。请解锁后重新录入；本次配置未保存。',
+  VAULT_UNAVAILABLE:'系统密钥存储不可用，无法保存秘密。请恢复系统密钥存储后重试；本次配置未保存。',
+  VAULT_DENIED:'系统拒绝访问密钥存储，无法保存秘密。请检查当前用户权限后重试；本次配置未保存。',
+  VAULT_CANCELLED:'已取消系统密钥访问，本次配置未保存。需要保存时请重新录入秘密。',
+  AUTH_FAILED:'秘密数据验证失败，本次操作已停止。请保留现有数据并检查可恢复备份。',
+  SECRET_CANCELLED:'已取消秘密录入，配置尚未保存。',
+  SECRET_STALE:'配置版本已变化，本次秘密未保存。请返回配置重新读取最新版本后再录入。',
+  RNG_ERROR:'无法安全准备秘密，本次配置未保存。请重新录入秘密。',
 };
 function safeError(value: unknown): SafeError {
   if(value && typeof value==='object' && 'code' in value && typeof value.code==='string' && safeMessages[value.code]) return { code:value.code, message:safeMessages[value.code] };
@@ -110,15 +121,16 @@ function Workbench() {
   const [editor,setEditor]=useState<monaco.editor.IStandaloneCodeEditor|null>(null),[listOpen,setListOpen]=useState(false);
   const [navOpen,setNavOpen]=useState(false),[queryNotice,setQueryNotice]=useState('');
   const [editorEpoch,setEditorEpoch]=useState(0);
+  const [secretPaths,setSecretPaths]=useState(''),[secretUnknown,setSecretUnknown]=useState<SaveRequest|null>(null);
   const [flow,setFlow]=useState<SaveState>({status:'clean',submitted:null,committed:null});
   const flowRef=useRef(flow);
   function transition(event:SaveEvent){const next=reduceSaveState(flowRef.current,event);flowRef.current=next;setFlow(next);return next;}
-  const uncertain=flow.status==='unknownOutcome'||flow.status==='reading';
+  const uncertain=!!secretUnknown||flow.status==='unknownOutcome'||flow.status==='reading';
   const dialog=useRef<HTMLDialogElement>(null),pendingAction=useRef<(()=>void)|null>(null),returnFocus=useRef<HTMLElement|null>(null),exitAction=useRef<()=>void>(()=>{});
   const inFlight=useRef(false),lastRead=useRef<string|null>(null),saveAction=useRef<()=>Promise<boolean>>(async()=>false);
   const dirty=!!draftId&&(!selected||name!==selected.name||body!==selected.body);
   const validName=name.trim().length>0&&[...name.trim()].length<=128&&!/[\u0000-\u001f\u007f-\u009f]/u.test(name.trim());
-  const canSave=dirty&&validName&&!!space&&!!editor&&!listLoading&&!readLoading&&!saving&&!validating&&!uncertain&&flow.status!=='conflict'&&diagnostics.length===0&&!['OUTCOME_UNKNOWN','OPERATION_REUSED','REVISION_CONFLICT','COMMITTED_DIVERGED'].includes(error?.code??'');
+  const canSave=!secretPaths.split('\n').some(Boolean)&&dirty&&validName&&!!space&&!!editor&&!listLoading&&!readLoading&&!saving&&!validating&&!uncertain&&flow.status!=='conflict'&&diagnostics.length===0&&!['OUTCOME_UNKNOWN','OPERATION_REUSED','REVISION_CONFLICT','COMMITTED_DIVERGED'].includes(error?.code??'');
   function confirmAction(action:()=>void){
     if(inFlight.current||readLoading)return;
     if(!dirty){action();return;}
@@ -133,6 +145,15 @@ function Workbench() {
   exitAction.current=()=>confirmAction(()=>void invoke('exit_app'));
   useEffect(()=>{let disposed=false;let unlisten:(()=>void)|undefined;void listen('configcenter:close-requested',()=>exitAction.current()).then(stop=>{if(disposed)stop();else unlisten=stop;});return()=>{disposed=true;unlisten?.();};},[]);
   async function queryOutcome(){
+    if(secretUnknown&&!readLoading){
+      setReadLoading(true);
+      try{
+        const result=await ConfigIpc.outcome(secretUnknown.workspaceId,secretUnknown.configId,secretUnknown.correlationId);
+        const receipt=result.outcome,view=result.config;
+        if(receipt?.status==='committed'&&receipt.correlationId===secretUnknown.correlationId&&view&&view.configId===secretUnknown.configId&&view.workspaceId===secretUnknown.workspaceId&&receipt.revisionId===view.revisionId&&receipt.bodyHash===view.bodyHash&&receipt.parentRevisionId===secretUnknown.expectedRevision){acceptCommitted(view);setEditorEpoch(x=>x+1);setSecretUnknown(null);setSecretPaths('');transition({type:'reset',dirty:false});}
+        else setError({code:'OUTCOME_UNKNOWN',message:safeMessages.OUTCOME_UNKNOWN});
+      }catch{setReadError('body');}finally{setReadLoading(false);}return;
+    }
     const snapshot=flowRef.current.submitted;
     if(readLoading||!snapshot||flowRef.current.status!=='unknownOutcome')return;
     transition({type:'query'});setReadLoading(true);setReadError(null);setQueryNotice('');
@@ -174,6 +195,16 @@ function Workbench() {
     catch(failure){const error=flowRef.current.status==='saving'?safeError(failure):{code:'VALIDATION_FAILED',message:safeMessages.VALIDATION_FAILED};transition({type:'failure',code:error.code});setError(error);return false;}
     finally{inFlight.current=false;setSaving(false);editor?.focus();}
   }
+  async function beginSecret(){
+    if(inFlight.current||!draftId||!validName||uncertain||saving||readLoading||validating||diagnostics.length)return;
+    const fields=secretPaths.split('\n').filter(path=>path.length>0);
+    if(!fields.length)return;
+    const request:SaveRequest={workspaceId:space,configId:draftId,name,format:'json',body,expectedRevision:selected?.revisionId??null,correlationId:id()};
+    inFlight.current=true;setSaving(true);setError(null);
+    try{const committed=await invoke<ConfigView>('begin_secret_save',{declaration:{request,fields}});acceptCommitted(committed);setEditorEpoch(x=>x+1);setSecretPaths('');transition({type:'reset',dirty:false});}
+    catch(failure){const error=safeError(failure);setError(error);if(error.code==='OUTCOME_UNKNOWN')setSecretUnknown(request);}
+    finally{inFlight.current=false;setSaving(false);document.getElementById('declare-secret')?.focus();}
+  }
   saveAction.current=save;
   useEffect(()=>{const handler=(event:KeyboardEvent)=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'){event.preventDefault();event.stopPropagation();if(!event.repeat)void saveAction.current();}};window.addEventListener('keydown',handler,true);return()=>window.removeEventListener('keydown',handler,true);},[]);
   useEffect(()=>{const handler=(event:KeyboardEvent)=>{if(event.key!=='Escape'||dialog.current?.open)return;if(listOpen){event.preventDefault();closeList();}else if(navOpen){event.preventDefault();closeNav();}else if(draftId&&!selected){event.preventDefault();cancelNew();}};window.addEventListener('keydown',handler);return()=>window.removeEventListener('keydown',handler);},[listOpen,navOpen,draftId,selected,dirty,readLoading]);
@@ -192,6 +223,10 @@ function Workbench() {
         <header className="editor-header"><h2>{selected?.name||'新建 JSON 配置'}</h2><p>{spaces.find(s=>s.id===space)?.name} · JSON</p>
           <label htmlFor="config-name">配置名称</label><input id="config-name" value={name} disabled={saving||readLoading||uncertain} aria-invalid={!validName||error?.code==='NAME_CONFLICT'} aria-describedby="name-help" onChange={e=>{setName(e.target.value);if(error?.code==='NAME_CONFLICT')setError(null);}}/><span id="name-help">{!validName?(name.trim()?'名称须为 1–128 个字符，不能含控制字符。':'请输入配置名称。'):error?.code==='NAME_CONFLICT'?safeMessages.NAME_CONFLICT:''}</span>
           <p className="guidance">请勿在编辑器中输入秘密值。先声明秘密字段，再在专用窗口中录入。</p>
+          <label htmlFor="secret-paths">秘密字段路径（每行一个 JSON Pointer）</label><textarea id="secret-paths" value={secretPaths} disabled={saving||readLoading||uncertain} placeholder="/credential" onChange={event=>setSecretPaths(event.target.value)} aria-describedby="secret-declaration-help"/>
+          <p id="secret-declaration-help">声明尚未保存为明文的字段，再到专用窗口录入秘密。普通编辑器只保留秘密引用。</p>
+          <button id="declare-secret" disabled={!secretPaths||!validName||saving||readLoading||uncertain||validating||diagnostics.length>0} onClick={()=>void beginSecret()}>声明秘密</button>
+          {secretPaths&&<p>秘密字段 · 待录入</p>}{body.includes('$configcenter.secretRef')&&<p>秘密引用 · 已配置</p>}
           <div className="toolbar"><button disabled={saving||!editor} onClick={()=>void editor?.getAction('configcenter.validate')?.run()}>校验 JSON</button><button id="save-config" className="primary" disabled={!canSave} aria-busy={saving} onClick={()=>void save()}>{saving?'正在保存…':selected?'保存更改':'创建配置'}</button></div>
           {!selected&&<button id="cancel-new" disabled={saving} onClick={cancelNew}>取消新建配置</button>}
         </header>

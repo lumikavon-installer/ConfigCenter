@@ -74,6 +74,17 @@ impl SafeError {
             "ACCESS_DENIED" => "此窗口无权执行操作。",
             "CLOSED" => "应用正在退出。",
             "STORAGE_CORRUPT" => "本地存储校验失败，操作已停止。",
+            "SECRET_INPUT" => "请录入已声明字段的秘密值，或取消本次保存。",
+            "HISTORICAL_PLAINTEXT" => "此字段曾以明文保存，不能直接提升为秘密。旧历史仍保留明文。",
+            "DRAFT_PLAINTEXT" => "此字段已在普通编辑器中出现，请放弃草稿并重新通过秘密入口录入。",
+            "VAULT_LOCKED" => "系统密钥存储已锁定，无法保存秘密。请解锁后重新录入；本次配置未保存。",
+            "VAULT_UNAVAILABLE" => "系统密钥存储不可用，无法保存秘密。请恢复系统密钥存储后重试；本次配置未保存。",
+            "VAULT_DENIED" => "系统拒绝访问密钥存储，无法保存秘密。请检查当前用户权限后重试；本次配置未保存。",
+            "VAULT_CANCELLED" => "已取消系统密钥访问，本次配置未保存。需要保存时请重新录入秘密。",
+            "AUTH_FAILED" => "秘密数据验证失败，本次操作已停止。请保留现有数据并检查可恢复备份。",
+            "SECRET_CANCELLED" => "已取消秘密录入，配置尚未保存。",
+            "SECRET_STALE" => "配置版本已变化，本次秘密未保存。请返回配置重新读取最新版本后再录入。",
+            "RNG_ERROR" => "无法安全准备秘密，本次配置未保存。请重新录入秘密。",
             _ => "配置未保存。草稿仍保留，请检查提示后重试。",
         };
         Self { code: code.into(), message: message.into(), diagnostic: None,expected_revision:None,current_revision:None }
@@ -97,6 +108,10 @@ pub fn validate_name(name: &str) -> Result<String, SafeError> {
 pub fn valid_id(id:&str)->bool { id.len()==32 && id.bytes().all(|b|b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) }
 // Only counts containers outside strings; serde_json remains the grammar parser.
 pub fn validate_json(body:&str) -> Result<(),SafeError> {
+    validate_json_checked::<false>(body)
+}
+pub(crate) fn validate_reference_json(body:&str)->Result<(),SafeError>{validate_json_checked::<true>(body)}
+fn validate_json_checked<const ALLOW_REFS:bool>(body:&str)->Result<(),SafeError>{
     if body.len()>1_048_576 { return Err(SafeError::new("JSON_LIMIT")); }
     let mut depth=0usize; let mut quoted=false; let mut escaped=false;
     for byte in body.bytes() {
@@ -105,31 +120,31 @@ pub fn validate_json(body:&str) -> Result<(),SafeError> {
     }
     let mut parser=serde_json::Deserializer::from_str(body);
     use serde::de::{Visitor, MapAccess, SeqAccess, Error};
-    struct Checked;
-    impl<'de> Deserialize<'de> for Checked {
-        fn deserialize<D:serde::Deserializer<'de>>(d:D)->Result<Self,D::Error>{d.deserialize_any(CheckVisitor)}
+    struct Checked<const ALLOW:bool>;
+    impl<'de,const ALLOW:bool> Deserialize<'de> for Checked<ALLOW> {
+        fn deserialize<D:serde::Deserializer<'de>>(d:D)->Result<Self,D::Error>{d.deserialize_any(CheckVisitor::<ALLOW>)}
     }
-    struct CheckVisitor;
-    impl<'de> Visitor<'de> for CheckVisitor {
-        type Value=Checked;
+    struct CheckVisitor<const ALLOW:bool>;
+    impl<'de,const ALLOW:bool> Visitor<'de> for CheckVisitor<ALLOW> {
+        type Value=Checked<ALLOW>;
         fn expecting(&self,f:&mut std::fmt::Formatter)->std::fmt::Result{f.write_str("valid JSON")}
-        fn visit_bool<E:Error>(self,_:bool)->Result<Checked,E>{Ok(Checked)}
-        fn visit_i64<E:Error>(self,_:i64)->Result<Checked,E>{Ok(Checked)}
-        fn visit_u64<E:Error>(self,_:u64)->Result<Checked,E>{Ok(Checked)}
-        fn visit_f64<E:Error>(self,_:f64)->Result<Checked,E>{Ok(Checked)}
-        fn visit_str<E:Error>(self,_:&str)->Result<Checked,E>{Ok(Checked)}
-        fn visit_unit<E:Error>(self)->Result<Checked,E>{Ok(Checked)}
-        fn visit_seq<A:SeqAccess<'de>>(self,mut a:A)->Result<Checked,A::Error>{while a.next_element::<Checked>()?.is_some(){} Ok(Checked)}
-        fn visit_map<A:MapAccess<'de>>(self,mut a:A)->Result<Checked,A::Error>{
+        fn visit_bool<E:Error>(self,_:bool)->Result<Self::Value,E>{Ok(Checked)}
+        fn visit_i64<E:Error>(self,_:i64)->Result<Self::Value,E>{Ok(Checked)}
+        fn visit_u64<E:Error>(self,_:u64)->Result<Self::Value,E>{Ok(Checked)}
+        fn visit_f64<E:Error>(self,_:f64)->Result<Self::Value,E>{Ok(Checked)}
+        fn visit_str<E:Error>(self,_:&str)->Result<Self::Value,E>{Ok(Checked)}
+        fn visit_unit<E:Error>(self)->Result<Self::Value,E>{Ok(Checked)}
+        fn visit_seq<A:SeqAccess<'de>>(self,mut a:A)->Result<Self::Value,A::Error>{while a.next_element::<Checked<ALLOW>>()?.is_some(){} Ok(Checked)}
+        fn visit_map<A:MapAccess<'de>>(self,mut a:A)->Result<Self::Value,A::Error>{
             let mut keys=std::collections::HashSet::new();
             while let Some(key)=a.next_key::<String>()? {
-                if key=="$configcenter.secretRef" {return Err(A::Error::custom("SECRET_BOUNDARY"));}
+                if !ALLOW&&key=="$configcenter.secretRef" {return Err(A::Error::custom("SECRET_BOUNDARY"));}
                 if !keys.insert(key) {return Err(A::Error::custom("DUPLICATE_KEY"));}
-                a.next_value::<Checked>()?;
+                a.next_value::<Checked<ALLOW>>()?;
             } Ok(Checked)
         }
     }
-    let parsed=Checked::deserialize(&mut parser).and_then(|_|parser.end());
+    let parsed=Checked::<ALLOW_REFS>::deserialize(&mut parser).and_then(|_|parser.end());
     parsed.map_err(|error| {
         let code=if error.to_string().starts_with("SECRET_BOUNDARY") {"SECRET_BOUNDARY"}else{"INVALID_JSON"};
         let mut safe=SafeError::new(code);
@@ -144,5 +159,5 @@ pub fn validate_create(request:&mut SaveRequest)->Result<(),SafeError>{
 pub fn validate_update(request:&mut SaveRequest)->Result<(),SafeError>{
     request.name=validate_name(&request.name)?;
     if !valid_id(&request.workspace_id)||!valid_id(&request.config_id)||!valid_id(&request.correlation_id)||request.format!="json"||!request.expected_revision.as_deref().is_some_and(valid_id){return Err(SafeError::new("VALIDATION_FAILED"));}
-    validate_json(&request.body)
+    validate_reference_json(&request.body)
 }
