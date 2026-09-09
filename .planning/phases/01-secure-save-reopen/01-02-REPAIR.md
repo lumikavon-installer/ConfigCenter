@@ -1,6 +1,12 @@
 # Phase 01 Plan 02 execution checkpoint
 
-Status: verification blocked; plan 02 is incomplete. Do not create a completion summary or advance to plan 03.
+Status: resolved on resumed execution. Task 2 regression gates passed; plan 02 still requires Task 3 crash verification before completion.
+
+## Resolution
+
+The resumed read-only source investigation established that Monaco synchronizes EditContext text on cursor changes, not on focus/render. The previous pre-selection wait could therefore wait forever for the event it had prevented. The driver now dispatches selection first and waits for actual synchronized text/selection before paste. No production editor behavior was weakened.
+
+Rebuilt editor scenario passed; subsequent fingerprint-checked editor, conflict and outcomes scenarios all passed (3, 3 and 4 owned processes respectively). State reducer tests passed 5/5. Earlier failure evidence below is retained as history; the escalation is cleared by the user's resume instruction and this verification.
 
 ## Completed work
 

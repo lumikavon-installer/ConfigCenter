@@ -11,11 +11,14 @@
   const editJson=async text=>{
     const input=await until(()=>document.querySelector('.monaco-editor .native-edit-context')||document.querySelector('.monaco-editor textarea:not([readonly])'));
     input.focus();
-    // EditContext is synchronized during Monaco's render pass, not focus().
-    // Wait on browser input state instead of racing an arbitrary delay.
-    if(input.editContext)await until(()=>input.editContext.text.length>0);
+    // Monaco synchronizes EditContext text on cursor changes, not focus/render.
+    // Trigger selection before waiting for the browser input state.
     input.dispatchEvent(new KeyboardEvent('keydown',{key:'a',code:'KeyA',keyCode:65,which:65,ctrlKey:true,bubbles:true,cancelable:true}));
-    if(input.editContext)await until(()=>input.editContext.selectionStart===0&&input.editContext.selectionEnd===input.editContext.text.length);
+    if(input.editContext)await until(()=>{
+      const bounds=input.getBoundingClientRect(),host=document.querySelector('.monaco-host')?.getBoundingClientRect();
+      inputTrace={visibility:document.visibilityState,focused:document.activeElement===input,connected:input.isConnected,inputWidth:bounds.width,inputHeight:bounds.height,hostWidth:host?.width,hostHeight:host?.height,contextLength:input.editContext.text.length,inputCount:document.querySelectorAll('.native-edit-context').length};
+      return input.editContext.text.length>0&&input.editContext.selectionStart===0&&input.editContext.selectionEnd===input.editContext.text.length;
+    });
     const clipboardData=new DataTransfer();
     clipboardData.setData('text/plain',text);
     const oldLength=input.editContext?.text.length;
