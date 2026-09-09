@@ -7,16 +7,21 @@
   const click = async id => {const e=await until(()=>document.getElementById(id));if(e.disabled)throw Error('CONTROL_DISABLED:'+id);e.click();await sleep(0);};
   const setInput = (input,value) => {Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,value);input.dispatchEvent(new Event('input',{bubbles:true}));};
   const assertions=[];
+  let inputTrace={};
   const editJson=async text=>{
     const input=await until(()=>document.querySelector('.monaco-editor .native-edit-context')||document.querySelector('.monaco-editor textarea:not([readonly])'));
     input.focus();
+    // EditContext is synchronized during Monaco's render pass, not focus().
+    // Wait on browser input state instead of racing an arbitrary delay.
+    if(input.editContext)await until(()=>input.editContext.text.length>0);
     input.dispatchEvent(new KeyboardEvent('keydown',{key:'a',code:'KeyA',keyCode:65,which:65,ctrlKey:true,bubbles:true,cancelable:true}));
-    // Monaco's native EditContext key handler resolves selection asynchronously.
-    await sleep(50);
+    if(input.editContext)await until(()=>input.editContext.selectionStart===0&&input.editContext.selectionEnd===input.editContext.text.length);
     const clipboardData=new DataTransfer();
     clipboardData.setData('text/plain',text);
-    input.dispatchEvent(new ClipboardEvent('paste',{clipboardData,bubbles:true,cancelable:true}));
-    await sleep(0);
+    const oldLength=input.editContext?.text.length;
+    const handled=!input.dispatchEvent(new ClipboardEvent('paste',{clipboardData,bubbles:true,cancelable:true}));
+    await sleep(100);
+    inputTrace={oldLength,newLength:input.editContext?.text.length,handled,focused:document.activeElement===input};
   };
   try {
     await until(()=>document.querySelector('[data-list-ready="true"]'));
@@ -46,6 +51,29 @@
       }
       await until(()=>document.querySelector('[data-save-state="saved"]'));
       await until(()=>document.querySelector('[data-editor-ready="true"]'));
+    }
+    if(__SCENARIO__==='outcomes-before'||__SCENARIO__==='outcomes-after'){
+      stage='lost-response';
+      const base=document.querySelector('[data-revision]').dataset.revision;
+      const name='响应丢失 '+__SCENARIO__;
+      setInput(document.getElementById('config-name'),name);
+      await until(()=>!document.getElementById('save-config').disabled);
+      await click('save-config');
+      await until(()=>document.querySelector('[data-save-state="unknown"]'));
+      if(!document.getElementById('save-config').disabled||document.getElementById('config-name').value!==name)throw Error('UNKNOWN_RESULT_LOST_DRAFT');
+      const query=[...document.querySelectorAll('button')].find(button=>button.textContent==='查询保存结果');
+      if(!query)throw Error('MISSING_OUTCOME_QUERY');
+      query.click();
+      if(__SCENARIO__==='outcomes-after'){
+        await until(()=>document.querySelector('[data-save-state="saved"]')&&document.querySelector('[data-revision]').dataset.revision!==base);
+        assertions.push('after-commit-response-loss-reconciled');
+      }else{
+        await until(()=>!query.disabled);
+        await sleep(100);
+        if(!document.querySelector('[data-save-state="unknown"]')||document.querySelector('[data-revision]').dataset.revision!==base||document.getElementById('config-name').value!==name||!document.getElementById('save-config').disabled)throw Error('ABSENCE_TREATED_AS_ROLLBACK');
+        assertions.push('before-commit-response-loss-remains-unknown');
+      }
+      assertions.push('unknown-blocks-write','unknown-preserves-submitted-draft');
     }
     if(__SCENARIO__==='conflict'||__SCENARIO__==='conflict-peer'){
       stage='two-window-conflict';
@@ -93,7 +121,7 @@
       assertions.push('dirty-cancel-safe-focus','dirty-cancel-preserves-draft');
       stage='invalid-json';
       await until(()=>!document.getElementById('save-config').disabled);
-      await editJson('{');
+      await editJson('{"broken":}');
       await until(()=>document.querySelector('.problems li button'));
       if(!document.getElementById('save-config').disabled)throw Error('INVALID_JSON_SAVE_ENABLED');
       document.querySelector('.problems li button').click();
@@ -154,6 +182,6 @@
   } catch(e) {
     const checks={nameValid:document.getElementById('config-name')?.getAttribute('aria-invalid')==='false',validationPending:document.querySelector('.problems')?.textContent.includes('正在校验'),validationFailed:document.querySelector('.problems')?.textContent.includes('未能完成'),editorReady:!!document.querySelector('[data-editor-ready="true"]')};
     checks.rootMounted=!!document.querySelector('.workbench');checks.listPresent=!!document.querySelector('.config-list');checks.readFailed=!!document.querySelector('[role="alert"]');
-    await window.__TAURI_INTERNALS__.invoke('native_test_report',{report:{scenario:__SCENARIO__,passed:false,error:stage+':'+String(e.message).slice(0,120)+':'+JSON.stringify(checks)+':'+document.querySelector('[data-validation-failure]')?.dataset.validationFailure}});
+    await window.__TAURI_INTERNALS__.invoke('native_test_report',{report:{scenario:__SCENARIO__,passed:false,error:stage+':'+String(e.message).slice(0,120)+':'+JSON.stringify(checks)+':'+JSON.stringify(inputTrace)}});
   }
 })();

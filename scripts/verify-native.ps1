@@ -1,4 +1,4 @@
-param([ValidateSet('tracer','editor','conflict')][string]$Scenario='tracer',[switch]$NoBuild)
+param([ValidateSet('tracer','editor','conflict','outcomes')][string]$Scenario='tracer',[switch]$NoBuild)
 $ErrorActionPreference='Stop'
 $taskRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 Set-Location -LiteralPath $taskRoot
@@ -55,6 +55,17 @@ $first=Invoke-OwnedNative 'tracer-create'
 $second=Invoke-OwnedNative 'tracer-reopen'
 if($first.uiSaveActions -ne 1 -or $first.pid -eq $second.pid -or $first.configId -ne $second.configId -or $first.revisionId -ne $second.revisionId -or $first.bodyHash -ne $second.bodyHash){throw 'UI save/reopen identity mismatch'}
 $runs=@($first,$second)
+if($Scenario -eq 'outcomes'){
+    foreach($step in @('outcomes-before','outcomes-after')){
+        $outcome=Invoke-OwnedNative $step
+        foreach($assertion in @('unknown-blocks-write','unknown-preserves-submitted-draft')){
+            if($outcome.uiAssertions -notcontains $assertion){throw "Missing outcome assertion: $assertion"}
+        }
+        $required=if($step -eq 'outcomes-before'){'before-commit-response-loss-remains-unknown'}else{'after-commit-response-loss-reconciled'}
+        if($outcome.uiAssertions -notcontains $required){throw "Missing outcome assertion: $required"}
+        $runs+=$outcome
+    }
+}
 if($Scenario -eq 'conflict'){
     $conflict=Invoke-OwnedNative 'conflict'
     foreach($assertion in @('two-owned-ui-callers','single-winner','losing-draft-and-base-preserved','conflict-read-confirmation')){

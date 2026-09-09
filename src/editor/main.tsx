@@ -8,6 +8,7 @@ import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
 import JsonWorker from 'monaco-editor/languages/features/json/json.worker?worker';
 import type { ConfigView, Workspace, SaveRequest, SafeError, Diagnostic, ReadConfigResult } from '../shared/contracts';
 import './tokens.css';
+import {reduceSaveState,type SaveState,type SaveEvent} from './save-state';
 
 self.MonacoEnvironment = { getWorker: (_moduleId, label) => label === 'json' ? new JsonWorker() : new EditorWorker() };
 jsonDefaults.setDiagnosticsOptions({ validate: true, allowComments: false, trailingCommas: 'error', enableSchemaRequest: false, schemas: [] });
@@ -23,6 +24,9 @@ const safeMessages: Record<string,string> = {
   INVALID_NAME: '名称须为 1–128 个字符，不能含控制字符。',
   REVISION_CONFLICT: '此配置已被其他窗口更新，本次更改未保存。草稿仍保留；请重新读取最新版本后再编辑。',
   OPERATION_REUSED: '本次提交标识已使用。请查询保存结果，勿重复提交。',
+  COMMITTED_DIVERGED: '本次提交已保存，但配置随后又有更新。当前草稿仍保留，请重新读取最新版本。',
+  CONFIRMED_REJECTION: '已确认本次提交未保存。草稿仍保留，可重新保存配置。',
+  VALIDATION_FAILED: '无法准备保存。草稿仍保留，请检查输入后重试。',
   SECRET_BOUNDARY: '普通编辑器不能提交秘密值或伪造引用。请等待可信秘密录入功能。',
   UNSUPPORTED: '此操作尚未开放。',
 };
@@ -106,11 +110,15 @@ function Workbench() {
   const [editor,setEditor]=useState<monaco.editor.IStandaloneCodeEditor|null>(null),[listOpen,setListOpen]=useState(false);
   const [navOpen,setNavOpen]=useState(false),[queryNotice,setQueryNotice]=useState('');
   const [editorEpoch,setEditorEpoch]=useState(0);
+  const [flow,setFlow]=useState<SaveState>({status:'clean',submitted:null,committed:null});
+  const flowRef=useRef(flow);
+  function transition(event:SaveEvent){const next=reduceSaveState(flowRef.current,event);flowRef.current=next;setFlow(next);return next;}
+  const uncertain=flow.status==='unknownOutcome'||flow.status==='reading';
   const dialog=useRef<HTMLDialogElement>(null),pendingAction=useRef<(()=>void)|null>(null),returnFocus=useRef<HTMLElement|null>(null),exitAction=useRef<()=>void>(()=>{});
   const inFlight=useRef(false),lastRead=useRef<string|null>(null),saveAction=useRef<()=>Promise<boolean>>(async()=>false);
   const dirty=!!draftId&&(!selected||name!==selected.name||body!==selected.body);
   const validName=name.trim().length>0&&[...name.trim()].length<=128&&!/[\u0000-\u001f\u007f-\u009f]/u.test(name.trim());
-  const canSave=dirty&&validName&&!!space&&!!editor&&!listLoading&&!readLoading&&!saving&&!validating&&diagnostics.length===0&&!['OUTCOME_UNKNOWN','OPERATION_REUSED','REVISION_CONFLICT'].includes(error?.code??'');
+  const canSave=dirty&&validName&&!!space&&!!editor&&!listLoading&&!readLoading&&!saving&&!validating&&!uncertain&&flow.status!=='conflict'&&diagnostics.length===0&&!['OUTCOME_UNKNOWN','OPERATION_REUSED','REVISION_CONFLICT','COMMITTED_DIVERGED'].includes(error?.code??'');
   function confirmAction(action:()=>void){
     if(inFlight.current||readLoading)return;
     if(!dirty){action();return;}
@@ -119,16 +127,25 @@ function Workbench() {
   }
   function keepEditing(){pendingAction.current=null;dialog.current?.close();returnFocus.current?.focus();}
   function discard(){const action=pendingAction.current;pendingAction.current=null;dialog.current?.close();action?.();}
-  function cancelNew(){confirmAction(()=>{setDraftId(null);setSelected(null);setError(null);document.getElementById('new-config')?.focus();});}
+  function cancelNew(){confirmAction(()=>{setDraftId(null);setSelected(null);setError(null);transition({type:'reset',dirty:false});document.getElementById('new-config')?.focus();});}
   function closeList(){setListOpen(false);document.getElementById('open-list')?.focus();}
   function closeNav(){setNavOpen(false);document.getElementById('open-nav')?.focus();}
   exitAction.current=()=>confirmAction(()=>void invoke('exit_app'));
   useEffect(()=>{let disposed=false;let unlisten:(()=>void)|undefined;void listen('configcenter:close-requested',()=>exitAction.current()).then(stop=>{if(disposed)stop();else unlisten=stop;});return()=>{disposed=true;unlisten?.();};},[]);
   async function queryOutcome(){
-    if(readLoading||!draftId)return;setReadLoading(true);setQueryNotice('');
-    try{await ConfigIpc.read(space,draftId);setQueryNotice('已读取已保存状态，暂时仍无法确认本次提交。当前草稿保留。');}
-    catch{setReadError('body');}finally{setReadLoading(false);}
+    const snapshot=flowRef.current.submitted;
+    if(readLoading||!snapshot||flowRef.current.status!=='unknownOutcome')return;
+    transition({type:'query'});setReadLoading(true);setReadError(null);setQueryNotice('');
+    try{
+      const result=await ConfigIpc.outcome(snapshot.workspaceId,snapshot.configId,snapshot.correlationId);
+      const next=transition({type:'outcome',result});
+      if(next.status==='clean'&&next.committed){acceptCommitted(next.committed);setQueryNotice('已确认本次提交已保存。');}
+      else {const code=next.errorCode??'OUTCOME_UNKNOWN';setError({code,message:safeMessages[code]});if(result.outcome?.status==='pending')setQueryNotice('本次提交仍在处理中，请稍后查询保存结果。');}
+    }
+    catch{transition({type:'queryFailed'});setReadError('body');}
+    finally{setReadLoading(false);}
   }
+  function acceptCommitted(committed:ConfigView){setSelected(committed);setName(committed.name);setBody(committed.body);setError(null);setConfigs(old=>[...old.filter(c=>c.configId!==committed.configId),committed]);}
   async function loadList(target?:string) {
     setListLoading(true);setReadError(null);
     try {const all=await ConfigIpc.spaces();setSpaces(all);const current=target||space||all[0]?.id;if(!current)throw Error();setSpace(current);setConfigs(await ConfigIpc.list(current));}
@@ -137,16 +154,24 @@ function Workbench() {
   useEffect(()=>{void loadList();},[]);
   async function read(id:string) {
     if(inFlight.current)return;lastRead.current=id;setReadLoading(true);setReadError(null);
-    try{const value=await ConfigIpc.read(space,id);if(!value)throw Error();setSelected(value);setName(value.name);setBody(value.body);setEditorEpoch(epoch=>epoch+1);setDraftId(value.configId);setError(null);setListOpen(false);}
+    try{const value=await ConfigIpc.read(space,id);if(!value)throw Error();setSelected(value);setName(value.name);setBody(value.body);setEditorEpoch(epoch=>epoch+1);setDraftId(value.configId);setError(null);setListOpen(false);setQueryNotice('');transition({type:'reset',dirty:false});}
     catch{setReadError('body');}finally{setReadLoading(false);}
   }
-  function newConfig(){if(inFlight.current)return;setSelected(null);setDraftId(id());setName('');setBody('{}');setError(null);setListOpen(false);}
+  function newConfig(){if(inFlight.current)return;setSelected(null);setDraftId(id());setName('');setBody('{}');setError(null);setListOpen(false);setQueryNotice('');transition({type:'reset',dirty:true});}
   async function save():Promise<boolean> {
     if(!canSave||inFlight.current)return false;
     const request:SaveRequest={workspaceId:space,configId:draftId!,name,format:'json',body,expectedRevision:selected?.revisionId??null,correlationId:id()};
     inFlight.current=true;setSaving(true);setError(null);
-    try{const committed=await (selected?ConfigIpc.update(request):ConfigIpc.create(request));setSelected(committed);setName(committed.name);setBody(committed.body);setConfigs(old=>[...old.filter(c=>c.configId!==committed.configId),committed]);return true;}
-    catch(failure){setError(safeError(failure));return false;}
+    try{
+      const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(request.body));
+      const bodyHash=[...new Uint8Array(digest)].map(byte=>byte.toString(16).padStart(2,'0')).join('');
+      transition({type:'edit',dirty:true});transition({type:'submit',snapshot:{...request,bodyHash}});
+      const committed=await (selected?ConfigIpc.update(request):ConfigIpc.create(request));
+      const next=transition({type:'success',view:committed});
+      if(next.status!=='clean'){setError({code:'OUTCOME_UNKNOWN',message:safeMessages.OUTCOME_UNKNOWN});return false;}
+      acceptCommitted(committed);return true;
+    }
+    catch(failure){const error=flowRef.current.status==='saving'?safeError(failure):{code:'VALIDATION_FAILED',message:safeMessages.VALIDATION_FAILED};transition({type:'failure',code:error.code});setError(error);return false;}
     finally{inFlight.current=false;setSaving(false);editor?.focus();}
   }
   saveAction.current=save;
@@ -159,26 +184,26 @@ function Workbench() {
       <header><h2>配置</h2><span>{configs.length} 项</span></header><button id="new-config" onClick={()=>confirmAction(newConfig)} disabled={saving||listLoading||readLoading}>新建 JSON 配置</button><button className="close-list" onClick={closeList}>关闭配置列表</button>
       {listLoading?<p>正在读取配置…</p>:configs.length===0?<div className="empty"><h2>还没有配置</h2><p>在当前空间创建一个 JSON 配置，保存后可在下次打开时继续使用。</p></div>:<ul>{configs.map(c=><li key={c.configId}><button data-config-id={c.configId} aria-current={selected?.configId===c.configId?'true':undefined} title={c.name} disabled={saving||readLoading} onClick={()=>confirmAction(()=>void read(c.configId))}><span className="name">{c.name}</span><span className="metadata">JSON</span></button></li>)}</ul>}
     </aside>
-    <main data-current-config={selected?.configId??''} data-revision={selected?.revisionId??''} data-body-hash={selected?.bodyHash??''} data-save-state={saving?'saving':dirty?'dirty':selected?'saved':'empty'}>
+    <main data-current-config={selected?.configId??''} data-revision={selected?.revisionId??''} data-body-hash={selected?.bodyHash??''} data-save-state={saving?'saving':uncertain?'unknown':dirty?'dirty':selected?'saved':'empty'}>
       <button id="open-list" className="open-list" onClick={()=>setListOpen(true)}>选择配置</button>
       {readError&&<div role="alert" className="error"><p>{readFailure}</p><button onClick={()=>readError==='list'?void loadList():error?.code==='OUTCOME_UNKNOWN'?void queryOutcome():lastRead.current&&confirmAction(()=>void read(lastRead.current!))}>{readError==='list'?'重新读取配置列表':'重新读取配置正文'}</button></div>}
       {readLoading&&<p>正在读取正文…</p>}
       {!draftId?<div className="unselected">选择一个配置，或新建 JSON 配置。</div>:<>
         <header className="editor-header"><h2>{selected?.name||'新建 JSON 配置'}</h2><p>{spaces.find(s=>s.id===space)?.name} · JSON</p>
-          <label htmlFor="config-name">配置名称</label><input id="config-name" value={name} disabled={saving||readLoading} aria-invalid={!validName||error?.code==='NAME_CONFLICT'} aria-describedby="name-help" onChange={e=>{setName(e.target.value);if(error?.code==='NAME_CONFLICT')setError(null);}}/><span id="name-help">{!validName?(name.trim()?'名称须为 1–128 个字符，不能含控制字符。':'请输入配置名称。'):error?.code==='NAME_CONFLICT'?safeMessages.NAME_CONFLICT:''}</span>
+          <label htmlFor="config-name">配置名称</label><input id="config-name" value={name} disabled={saving||readLoading||uncertain} aria-invalid={!validName||error?.code==='NAME_CONFLICT'} aria-describedby="name-help" onChange={e=>{setName(e.target.value);if(error?.code==='NAME_CONFLICT')setError(null);}}/><span id="name-help">{!validName?(name.trim()?'名称须为 1–128 个字符，不能含控制字符。':'请输入配置名称。'):error?.code==='NAME_CONFLICT'?safeMessages.NAME_CONFLICT:''}</span>
           <p className="guidance">请勿在编辑器中输入秘密值。先声明秘密字段，再在专用窗口中录入。</p>
           <div className="toolbar"><button disabled={saving||!editor} onClick={()=>void editor?.getAction('configcenter.validate')?.run()}>校验 JSON</button><button id="save-config" className="primary" disabled={!canSave} aria-busy={saving} onClick={()=>void save()}>{saving?'正在保存…':selected?'保存更改':'创建配置'}</button></div>
           {!selected&&<button id="cancel-new" disabled={saving} onClick={cancelNew}>取消新建配置</button>}
         </header>
-        {error&&<div className="error" role="alert"><p>{error.message}</p>{error.code==='REVISION_CONFLICT'?<button disabled={readLoading} onClick={()=>confirmAction(()=>void read(draftId!))}>重新读取最新版本</button>:['OUTCOME_UNKNOWN','OPERATION_REUSED'].includes(error.code)?<button disabled={readLoading} onClick={()=>void queryOutcome()}>查询保存结果</button>:<button disabled={!canSave} onClick={()=>void save()}>重新保存配置</button>}</div>}
+        {error&&<div className="error" role="alert"><p>{error.message}</p>{['REVISION_CONFLICT','COMMITTED_DIVERGED'].includes(error.code)?<button disabled={readLoading} onClick={()=>confirmAction(()=>void read(draftId!))}>重新读取最新版本</button>:['OUTCOME_UNKNOWN','OPERATION_REUSED'].includes(error.code)?<button disabled={readLoading} onClick={()=>void queryOutcome()}>查询保存结果</button>:<button disabled={!canSave} onClick={()=>void save()}>重新保存配置</button>}</div>}
         {queryNotice&&<p role="status">{queryNotice}</p>}
-        <JsonEditor key={`${draftId}-${editorEpoch}`} modelId={draftId} value={body} frozen={saving||readLoading} onChange={setBody} onDiagnostics={(items,pending)=>{setDiagnostics(items);setValidating(pending);}} onReady={setEditor}/>
+        <JsonEditor key={`${draftId}-${editorEpoch}`} modelId={draftId} value={body} frozen={saving||readLoading||uncertain} onChange={setBody} onDiagnostics={(items,pending)=>{setDiagnostics(items);setValidating(pending);}} onReady={setEditor}/>
         <p className="keyboard-help">Tab 移动焦点；Ctrl+M 切换编辑器 Tab 模式。</p>
         <ProblemsPanel diagnostics={diagnostics} editor={editor} pending={validating}/>
-        <footer><span aria-live="polite">{saving?'正在保存…':dirty?'未保存更改':'已保存'}</span><span className="metadata">修订 {selected?.revisionId??'—'} · {selected?.createdAt??'—'}</span></footer>
+        <footer><span aria-live="polite">{saving?'正在保存…':uncertain?'暂时无法确认保存结果':dirty?'未保存更改':'已保存'}</span><span className="metadata">修订 {selected?.revisionId??'—'} · {selected?.createdAt??'—'}</span></footer>
       </>}
     </main>
-    <dialog ref={dialog} aria-labelledby="discard-title" onCancel={event=>{event.preventDefault();keepEditing();}}><h2 id="discard-title">放弃未保存更改？</h2><p>当前草稿将丢失，已保存内容保持不变。</p><div className="dialog-actions"><button id="keep-editing" autoFocus onClick={keepEditing}>继续编辑</button><button id="discard-changes" onClick={discard}>放弃更改</button>{error?.code!=='REVISION_CONFLICT'&&<button id="save-continue" disabled={!canSave} onClick={()=>void save().then(ok=>{if(ok)discard();})}>保存并继续</button>}</div></dialog>
+    <dialog ref={dialog} aria-labelledby="discard-title" onCancel={event=>{event.preventDefault();keepEditing();}}><h2 id="discard-title">放弃未保存更改？</h2><p>当前草稿将丢失，已保存内容保持不变。</p><div className="dialog-actions"><button id="keep-editing" autoFocus onClick={keepEditing}>继续编辑</button><button id="discard-changes" onClick={discard}>放弃更改</button>{!['REVISION_CONFLICT','COMMITTED_DIVERGED'].includes(error?.code??'')&&<button id="save-continue" disabled={!canSave} onClick={()=>void save().then(ok=>{if(ok)discard();})}>保存并继续</button>}</div></dialog>
   </div>;
 }
 createRoot(document.getElementById('root')!).render(<Workbench/>);

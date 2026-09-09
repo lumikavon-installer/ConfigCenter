@@ -8,7 +8,7 @@ const saving=()=>reduceSaveState(initial,{type:'submit',snapshot});
 const unknown=()=>reduceSaveState(saving(),{type:'failure',code:'OUTCOME_UNKNOWN'});
 const receipt={status:'committed',correlationId:'op',revisionId:'new',parentRevisionId:'base',bodyHash:'hash'};
 test('submitted snapshot is immutable and duplicate actions do not replace it',()=>{
-  const state=saving();assert.ok(Object.isFrozen(state.submitted));
+  const state=saving();assert.equal(state.status,'saving');assert.deepEqual(state.submitted,snapshot);assert.ok(Object.isFrozen(state.submitted));
   assert.equal(reduceSaveState(state,{type:'submit',snapshot:{...snapshot,body:'[]'}}),state);
   assert.equal(reduceSaveState(state,{type:'edit',dirty:true}),state);
   assert.equal(reduceSaveState({...initial,status:'clean'},{type:'submit',snapshot}).status,'clean');

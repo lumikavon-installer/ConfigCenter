@@ -60,7 +60,13 @@ async fn update_config(webview:Webview,state:State<'_,CoreState>,request:serde_j
     authorize(&webview,&state)?;
     #[cfg(feature="native-test")]
     state.test_writers.lock().map_err(|_|SafeError::new("ACCESS_DENIED"))?.insert(webview.label().into());
-    let request=serde_json::from_value(request).map_err(|_|SafeError::new("SECRET_BOUNDARY"))?;state.service.update_config(request).await
+    let request=serde_json::from_value(request).map_err(|_|SafeError::new("SECRET_BOUNDARY"))?;
+    #[cfg(feature="native-test")]
+    if std::env::var("CONFIGCENTER_NATIVE_SCENARIO").as_deref()==Ok("outcomes-before") {return Err(SafeError::new("OUTCOME_UNKNOWN"));}
+    let committed=state.service.update_config(request).await?;
+    #[cfg(feature="native-test")]
+    if std::env::var("CONFIGCENTER_NATIVE_SCENARIO").as_deref()==Ok("outcomes-after") {return Err(SafeError::new("OUTCOME_UNKNOWN"));}
+    Ok(committed)
 }
 #[tauri::command]
 async fn exit_app(webview:Webview,state:State<'_,CoreState>,app:tauri::AppHandle)->Result<(),SafeError>{authorize(&webview,&state)?;state.service.close().await;state.exiting.store(true,Ordering::SeqCst);app.exit(0);Ok(())}
