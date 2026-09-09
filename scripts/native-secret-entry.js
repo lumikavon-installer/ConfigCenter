@@ -6,6 +6,16 @@
     if(inputs.length){
       if(inputs.some(input=>input.autocomplete!=='off'||input.spellcheck))throw Error('PRIVATE_INPUT_OPTIONS');
       if(__MODE__==='cancel'){document.querySelector('button[type=button]').click();return;}
+      if(__MODE__==='isolation'){
+        const id='00000000000000000000000000000000',request={workspaceId:id,configId:id,correlationId:id,name:'unauthorized',format:'json',body:'{}',expectedRevision:null},cases=[];
+        for(const command of ['list_workspaces','list_configs','read_config','create_config','update_config','exit_app','begin_secret_save','cross-submit','cross-cancel','repeat-claim']){
+          const actual={'cross-submit':'submit_secret_save','cross-cancel':'cancel_secret_save','repeat-claim':'claim_secret_request'}[command]||command;let denied=false;
+          try{await window.__TAURI_INTERNALS__.invoke(actual,{workspaceId:id,configId:id,request,declaration:{request,fields:['/credential']},handle:id,input:{handle:id,values:[]}});}
+          catch(error){denied=error?.code==='ACCESS_DENIED'||String(error).includes('not allowed')||(command==='repeat-claim'&&error?.code==='SECRET_BOUNDARY');}
+          if(!denied)throw Error('TRUSTED_CROSS_TARGET_ALLOWED');cases.push({command,denied});
+        }
+        await window.__TAURI_INTERNALS__.invoke('native_isolation_report',{cases,navigationStayed:true});
+      }
       if(__MODE__==='states'){
         if(inputs.length!==64)throw Error('MISSING_MANY_FIELDS');
         document.querySelector('form').requestSubmit();await pause(100);

@@ -45,6 +45,7 @@ async fn each_aad_slot_key_nonce_ciphertext_and_tag_tamper_is_rejected(){
     let aad=encode_aad(FIELD,&context).unwrap();
     let reservation=core.reserve_nonce(NonceDomain{key:"keyset".into(),purpose:FIELD.into()}).await.unwrap();
     let envelope=encrypt(&[7;32],reservation,&aad,b"private test value").unwrap();
+    assert_eq!(envelope.ciphertext().len(),b"private test value".len()+16);assert_eq!(envelope.nonce().len(),12);
     assert!(&*authenticate(&[7;32],envelope.nonce(),envelope.ciphertext(),&aad).unwrap()==b"private test value");
     for index in 0..9 {
         let mut changed:serde_json::Value=serde_json::from_slice(&aad).unwrap();changed[index]=serde_json::json!("changed");

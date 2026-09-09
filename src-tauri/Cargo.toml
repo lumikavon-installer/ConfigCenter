@@ -37,4 +37,4 @@ sha2 = "=0.11.0"
 getrandom = "=0.4.3"
 aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
 zeroize = "=1.9.0"
-windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_System_Com"] }

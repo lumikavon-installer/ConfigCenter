@@ -82,7 +82,10 @@ async fn all_fields_history_cancellation_and_single_use_are_enforced(){
     let handle=secrets.begin(Declaration{request:request.clone(),fields:vec!["/credential".into()]},5).await.unwrap();secrets.claim(&handle,5).await.unwrap();
     core.create_config(SaveRequest{correlation_id:new_id().unwrap(),..request}).await.unwrap();
     assert!(secrets.submit(PrivateInput{handle,values:vec!["private".into()]},5).await.is_err());
-    core.close().await;std::fs::remove_dir_all(directory).unwrap();
+    core.close().await;
+    let reopened=ConfigService::open(&path).await.unwrap();let restored=SecretRequestService::new(reopened.clone(),vault);
+    let attempt=restored.begin(Declaration{request:SaveRequest{body:r#"{"previous":{}}"#.into(),expected_revision:Some(last.revision_id),correlation_id:new_id().unwrap(),..old},fields:vec!["/previous/credential".into()]},5).await;
+    assert!(matches!(attempt,Err(error) if error.code=="HISTORICAL_PLAINTEXT"));reopened.close().await;std::fs::remove_dir_all(directory).unwrap();
 }
 
 struct FailedVault(VaultError);

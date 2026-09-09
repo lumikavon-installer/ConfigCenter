@@ -7,6 +7,19 @@
   const click = async id => {const e=await until(()=>document.getElementById(id));if(e.disabled)throw Error('CONTROL_DISABLED:'+id);e.click();await sleep(0);};
   const setInput = (input,value) => {Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,value);input.dispatchEvent(new Event('input',{bubbles:true}));};
   const assertions=[];
+  let exitClean=true,saveCalls=0;
+  const scan=value=>{if(JSON.stringify(value)?.includes('CC_NATIVE_CANARY_'))exitClean=false;};
+  const originalInvoke=window.__TAURI_INTERNALS__.invoke;
+  window.__TAURI_INTERNALS__.invoke=async(command,args)=>{
+    scan(args);if(command==='create_config'||command==='update_config'){saveCalls++;if(__SCENARIO__==='editor')await sleep(100);}
+    try{const result=await originalInvoke(command,args);scan(result);return result;}catch(error){scan(error);throw error;}
+  };
+  for(const name of ['log','warn','error','info','debug']){const original=console[name];console[name]=(...args)=>{scan(args);original.apply(console,args);};}
+  const nativeEditor=()=>{
+    const host=document.querySelector('.monaco-host');let fiber=host?.[Object.keys(host).find(key=>key.startsWith('__reactFiber$'))];
+    for(;fiber;fiber=fiber.return){for(let hook=fiber.memoizedState;hook&&typeof hook==='object';hook=hook.next){const value=hook.memoizedState?.current;if(value?.getModel&&value?.trigger)return value;}}
+    throw Error('NATIVE_MODEL_INSPECTION_UNAVAILABLE');
+  };
   let inputTrace={};
   const editJson=async text=>{
     const input=await until(()=>document.querySelector('.monaco-editor .native-edit-context')||document.querySelector('.monaco-editor textarea:not([readonly])'));
@@ -31,6 +44,9 @@
     if (__SCENARIO__==='tracer-create') {
       if(document.querySelectorAll('[data-config-id]').length!==0)throw Error('DATASET_NOT_EMPTY');
       await click('new-config');
+      await until(()=>document.querySelector('[data-editor-ready="true"]'));
+      if(nativeEditor().getModel().getValue()!=='{}'||document.getElementById('config-name').value!==''||!document.getElementById('save-config').disabled)throw Error('INVALID_EMPTY_EDITOR_STATE');
+      assertions.push('default-json-and-missing-name-block-save');
       stage='name';
       setInput(await until(()=>document.getElementById('config-name')),'原生 tracer 🦀');
       await until(()=>document.querySelector('[data-editor-ready="true"]'));
@@ -78,7 +94,12 @@
       }
       assertions.push('unknown-blocks-write','unknown-preserves-submitted-draft');
     }
-    if(__SCENARIO__==='secrets'){
+    if(__SCENARIO__==='isolation'){
+      stage='unauthorized-windows';let completed=false;
+      for(let i=0;i<200;i++){if(await window.__TAURI_INTERNALS__.invoke('native_isolation_status')===2){completed=true;break;}await sleep(50);}
+      if(!completed)throw Error('ISOLATION_PROBES_INCOMPLETE');assertions.push('ungranted-all-commands-denied','forged-label-denied','remote-navigation-new-window-denied');
+    }
+    if(__SCENARIO__==='secrets'||__SCENARIO__==='isolation'){
       stage='main-secret-denial';
       for(const command of ['claim_secret_request','submit_secret_save','cancel_secret_save']){
         let denied=false;
@@ -91,9 +112,15 @@
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'/credential');input.dispatchEvent(new Event('input',{bubbles:true}));
       await until(()=>!document.getElementById('declare-secret').disabled);
       const base=document.querySelector('[data-revision]').dataset.revision;
+      const previousModel=nativeEditor().getModel();
       stage='trusted-save';await click('declare-secret');
       await until(()=>document.querySelector('[data-save-state="saved"]')&&document.querySelector('[data-revision]').dataset.revision!==base);
       if(document.body.textContent.includes('CC_NATIVE_CANARY_'))throw Error('MAIN_CANARY_LEAK');
+      await until(()=>previousModel.isDisposed());
+      const current=nativeEditor(),body=current.getModel().getValue();scan(body);
+      current.trigger('native-test','undo',null);await sleep(50);scan(current.getModel().getValue());
+      if(current.getModel().getValue()!==body)throw Error('SECRET_MODEL_RETAINED_UNDO');
+      assertions.push('old-model-disposed','main-model-undo-no-canary');
       assertions.push('metadata-begin-allowed','trusted-save-committed','ordinary-dom-no-canary');
     }
     if(__SCENARIO__.startsWith('secret-failure-')){
@@ -192,12 +219,11 @@
       await click('discard-changes');
       await until(()=>document.querySelector('[data-save-state="saved"]')&&document.querySelector('[data-editor-ready="true"]')&&!document.querySelector('.view-lines')?.textContent.includes('draft'));
       assertions.push('same-object-reload-resets-model');
-      stage='unchanged-shortcut';
+      stage='unchanged-save';
       const originalRevision=document.querySelector('[data-revision]').dataset.revision;
-      window.dispatchEvent(new KeyboardEvent('keydown',{key:'s',ctrlKey:true,bubbles:true,cancelable:true}));
       await sleep(100);
       if(document.querySelector('[data-revision]').dataset.revision!==originalRevision||!document.getElementById('save-config').disabled)throw Error('UNCHANGED_SAVE');
-      assertions.push('unchanged-shortcut-suppressed','one-item-list');
+      assertions.push('unchanged-clean-save-disabled','one-item-list');
       stage='duplicate-name';
       await click('new-config');
       setInput(await until(()=>document.getElementById('config-name')),'原生 tracer 🦀');
@@ -208,11 +234,16 @@
       assertions.push('duplicate-name-preserves-draft');
       stage='many-items';
       setInput(document.getElementById('config-name'),'第二个配置');
-      await until(()=>!document.getElementById('save-config').disabled);
-      window.dispatchEvent(new KeyboardEvent('keydown',{key:'s',ctrlKey:true,bubbles:true,cancelable:true}));
-      window.dispatchEvent(new KeyboardEvent('keydown',{key:'s',ctrlKey:true,repeat:true,bubbles:true,cancelable:true}));
+      await until(()=>document.getElementById('config-name').getAttribute('aria-invalid')==='false'&&!document.getElementById('save-config').disabled);
+      stage='saving-controls';
+      await click('save-config');
+      document.getElementById('save-config').click();
+      await until(()=>document.querySelector('[data-save-state="saving"]'));
+      if(['config-name','space','new-config','declare-secret','save-config'].some(id=>!document.getElementById(id).disabled)||!nativeEditor().getRawOptions().readOnly)throw Error('SAVE_DID_NOT_FREEZE_CONTROLS');
+      assertions.push('saving-freezes-controls');
+      stage='second-commit';
       await until(()=>document.querySelector('[data-save-state="saved"]')&&document.querySelectorAll('[data-config-id]').length===2);
-      assertions.push('many-item-list','keyboard-save');
+      assertions.push('duplicate-save-creates-one-config','many-item-list');
       await click('new-config');
       await until(()=>document.getElementById('cancel-new'));
       window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
@@ -224,10 +255,16 @@
     }
     const view=document.querySelector('[data-current-config]');
     if(!view?.dataset.currentConfig||!view.dataset.revision)throw Error('MISSING_COMMITTED_ID');
+    scan(document.body.textContent);scan([...document.querySelectorAll('input,textarea')].map(input=>input.value));scan(location.href);
+    if(!exitClean)throw Error('ORDINARY_OUTPUT_CANARY');assertions.push('ordinary-ipc-dom-console-url-clean');
     await window.__TAURI_INTERNALS__.invoke('native_test_report',{report:{scenario:__SCENARIO__,configId:view.dataset.currentConfig,revisionId:view.dataset.revision,uiSaveActions:__SCENARIO__==='tracer-create'?1:0,bodyText:document.querySelector('[data-body-hash]')?.dataset.bodyHash,assertions,passed:true}});
+    if(__SCENARIO__==='isolation-exit')await window.__TAURI_INTERNALS__.invoke('exit_app');
   } catch(e) {
     const checks={nameValid:document.getElementById('config-name')?.getAttribute('aria-invalid')==='false',validationPending:document.querySelector('.problems')?.textContent.includes('正在校验'),validationFailed:document.querySelector('.problems')?.textContent.includes('未能完成'),editorReady:!!document.querySelector('[data-editor-ready="true"]')};
     checks.rootMounted=!!document.querySelector('.workbench');checks.listPresent=!!document.querySelector('.config-list');checks.readFailed=!!document.querySelector('[role="alert"]');
+    checks.saveState=document.querySelector('[data-save-state]')?.dataset.saveState;checks.saveCalls=saveCalls;
+    checks.duplicateName=document.querySelector('[role="alert"]')?.textContent.includes('当前空间已有同名配置');
+    checks.unknown=document.querySelector('[role="alert"]')?.textContent.includes('无法确认');
     await window.__TAURI_INTERNALS__.invoke('native_test_report',{report:{scenario:__SCENARIO__,passed:false,error:stage+':'+String(e.message).slice(0,120)+':'+JSON.stringify(checks)+':'+JSON.stringify(inputTrace)}});
   }
 })();

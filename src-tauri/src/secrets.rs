@@ -57,6 +57,26 @@ mod lifecycle_tests {
             core.close().await;std::fs::remove_dir_all(directory).unwrap();
         }
     }
+    #[tokio::test(flavor="multi_thread",worker_threads=4)]
+    async fn queued_secret_commit_rechecks_cancel_epoch_and_expiry_after_real_sqlite_lock(){
+        for race in ["cancel","epoch","expiry"]{
+            let directory=std::env::temp_dir().join(format!("configcenter-queued-secret-{}",new_id().unwrap()));let path=directory.join("store.sqlite");
+            let core=ConfigService::open(&path).await.unwrap();let barrier=Arc::new(PreparedBarrier{ready:tokio::sync::Notify::new(),release:tokio::sync::Notify::new()});
+            let mut secrets=SecretRequestService::new(core.clone(),Arc::new(ExistingVault));secrets.before_enqueue=Some(barrier.clone());
+            let request=SaveRequest{workspace_id:core.list_workspaces().await.unwrap()[0].id.clone(),config_id:new_id().unwrap(),name:"queued race".into(),format:"json".into(),body:"{}".into(),expected_revision:None,correlation_id:new_id().unwrap()};
+            let handle=secrets.begin(Declaration{request:request.clone(),fields:vec!["/credential".into()]},1).await.unwrap();secrets.claim(&handle,1).await.unwrap();
+            let owned=secrets.clone();let submitted=handle.clone();let task=tokio::spawn(async move{owned.submit(PrivateInput{handle:submitted,values:vec!["private queued".into()]},1).await});
+            barrier.ready.notified().await;
+            let db=sqlx::SqlitePool::connect(&format!("sqlite:{}",path.display())).await.unwrap();let mut lock=db.acquire().await.unwrap();sqlx::query("BEGIN IMMEDIATE").execute(&mut *lock).await.unwrap();
+            barrier.release.notify_one();tokio::time::sleep(Duration::from_millis(100)).await;assert!(!task.is_finished());
+            match race{"cancel"=>secrets.cancel(&handle,1).await.unwrap(),"epoch"=>{secrets.epoch.fetch_add(1,Ordering::SeqCst);},_=>{let sessions=secrets.sessions.lock().await;sessions.get(&handle).unwrap().validity.lock().await.created=Instant::now()-Duration::from_secs(301);}}
+            sqlx::query("ROLLBACK").execute(&mut *lock).await.unwrap();drop(lock);
+            assert!(matches!(task.await.unwrap(),Err(error) if error.code=="SECRET_STALE"));assert!(core.read_config(&request.workspace_id,&request.config_id).await.unwrap().is_none());
+            assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM keysets").fetch_one(&db).await.unwrap(),0);
+            assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM crypto_nonce_reservations").fetch_one(&db).await.unwrap(),2);
+            db.close().await;core.close().await;std::fs::remove_dir_all(directory).unwrap();
+        }
+    }
 }
 fn array_index(value:&str)->Result<usize,SafeError>{
     if value.is_empty()||(value.len()>1&&value.starts_with('0'))||!value.bytes().all(|c|c.is_ascii_digit()){return Err(boundary());}
@@ -122,8 +142,10 @@ pub(crate) struct Validity {pub status:RequestStatus,pub created:Instant,pub epo
 pub(crate) struct Session {request:SaveRequest,fields:Vec<String>,owner:u64,claimed:bool,validity:Arc<Mutex<Validity>>}
 pub(crate) struct PreparedField {pub reference:SecretRef,pub envelope:AeadEnvelope}
 pub(crate) struct PreparedSecrets {pub keyset:String,pub wrap:Option<AeadEnvelope>,pub fields:Vec<PreparedField>,pub validity:Arc<Mutex<Validity>>,pub epoch:Arc<AtomicU64>}
+#[cfg(test)]
+struct PreparedBarrier{ready:tokio::sync::Notify,release:tokio::sync::Notify}
 #[derive(Clone)]
-pub struct SecretRequestService {core:ConfigService,root:Arc<RootProvisioner>,sessions:Arc<Mutex<HashMap<String,Session>>>,epoch:Arc<AtomicU64>,budget:Arc<Semaphore>}
+pub struct SecretRequestService {core:ConfigService,root:Arc<RootProvisioner>,sessions:Arc<Mutex<HashMap<String,Session>>>,epoch:Arc<AtomicU64>,budget:Arc<Semaphore>,#[cfg(test)] before_enqueue:Option<Arc<PreparedBarrier>>}
 impl SecretRequestService {
     pub async fn authenticate_stored(&self)->Result<(),SafeError>{
         if !self.core.repository.has_keysets().await?{return Ok(());}
@@ -145,7 +167,7 @@ impl SecretRequestService {
     }
     pub fn new(core:ConfigService,vault:Arc<dyn VaultPort>)->Self{
         let target=format!("xyz.131494.configcenter/{}/root/1",core.dataset_id());
-        Self{core,root:Arc::new(RootProvisioner::new(vault,target)),sessions:Arc::new(Mutex::new(HashMap::new())),epoch:Arc::new(AtomicU64::new(1)),budget:Arc::new(Semaphore::new(8*1024*1024))}
+        Self{core,root:Arc::new(RootProvisioner::new(vault,target)),sessions:Arc::new(Mutex::new(HashMap::new())),epoch:Arc::new(AtomicU64::new(1)),budget:Arc::new(Semaphore::new(8*1024*1024)),#[cfg(test)] before_enqueue:None}
     }
     pub async fn begin(&self,mut declaration:Declaration,owner:u64)->Result<String,SafeError>{
         let request=&mut declaration.request;
@@ -221,6 +243,8 @@ impl SecretRequestService {
             let mut final_request=request.clone();final_request.body=serde_json::to_string(&tree).map_err(|_|boundary())?;
             validate_reference_json(&final_request.body)?;
             let prepared=PreparedSecrets{keyset,wrap,fields:prepared,validity:validity.clone(),epoch:self.epoch.clone()};
+            #[cfg(test)]
+            if let Some(barrier)=&self.before_enqueue{barrier.ready.notify_one();barrier.release.notified().await;}
             match self.core.save_secrets(final_request,prepared).await {
                 Err(error) if error.code=="KEYSET_RACE"=>continue,
                 other=>return other,

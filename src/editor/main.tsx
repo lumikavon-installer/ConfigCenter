@@ -9,6 +9,7 @@ import JsonWorker from 'monaco-editor/languages/features/json/json.worker?worker
 import type { ConfigView, Workspace, SaveRequest, SafeError, Diagnostic, ReadConfigResult } from '../shared/contracts';
 import './tokens.css';
 import {reduceSaveState,type SaveState,type SaveEvent} from './save-state';
+import {runCurrentValidation} from './validation-state';
 
 self.MonacoEnvironment = { getWorker: (_moduleId, label) => label === 'json' ? new JsonWorker() : new EditorWorker() };
 jsonDefaults.setDiagnosticsOptions({ validate: true, allowComments: false, trailingCommas: 'error', enableSchemaRequest: false, schemas: [] });
@@ -65,11 +66,11 @@ function JsonEditor({value,modelId,frozen,onChange,onDiagnostics,onReady}:Editor
       editor.current=monaco.editor.create(host.current!,{model,fontSize:14,fontWeight:'400',fontFamily:'Cascadia Code, monospace',minimap:{enabled:false},automaticLayout:false,scrollBeyondLastLine:false,tabFocusMode:true,ariaLabel:'JSON 正文编辑器',readOnly:frozen});
       const instance=editor.current;
       const validate=async()=>{
-        if(!model||!alive)return;const version=model.getVersionId(),body=model.getValue();
+        if(!model||!alive)return;const target=model,body=model.getValue();
         if(new TextEncoder().encode(body).length>1048576){callbacks.current.onDiagnostics([{code:'JSON_LIMIT',message:'正文不能超过 1 MiB。'}],false);return;}
         callbacks.current.onDiagnostics([],true);
         let validationStage='WORKER_LOAD';
-        try {
+        await runCurrentValidation(target,()=>alive,async()=>{
           // Monaco registers JSON lazily after the model's onLanguage event.
           // Await that registration rather than treating its scheduling race
           // as a failed offline worker. Other errors still fail closed.
@@ -84,15 +85,15 @@ function JsonEditor({value,modelId,frozen,onChange,onDiagnostics,onReady}:Editor
           validationStage='WORKER_SYNC';
           // 0.56's concrete JSONWorker exports doValidation; its public minimal
           // IJSONWorker declaration lists only AST/schema methods.
-          const client=await worker(model.uri) as IJSONWorker & {doValidation:(uri:string)=>Promise<{range:{start:{line:number;character:number}}}[]>};
+          const client=await worker(target.uri) as IJSONWorker & {doValidation:(uri:string)=>Promise<{range:{start:{line:number;character:number}}}[]>};
           validationStage='WORKER_VALIDATE';
-          const results=await client.doValidation(model.uri.toString());
-          if(!alive||model.isDisposed()||model.getVersionId()!==version)return;
+          return await client.doValidation(target.uri.toString());
+        },results=>{
           const items:Diagnostic[]=results.map(d=>({code:'JSON_SYNTAX',message:'JSON 语法不符合规则。',line:d.range.start.line+1,column:d.range.start.character+1}));
           if(!body.trim()&&!items.length)items.push({code:'EMPTY_JSON',message:'请输入有效的 JSON。'});
           host.current?.removeAttribute('data-validation-failure');
           callbacks.current.onDiagnostics(items,false);
-        } catch { if(alive&&!model.isDisposed()&&model.getVersionId()===version){host.current?.setAttribute('data-validation-failure',validationStage);callbacks.current.onDiagnostics([{code:validationStage,message:'JSON 校验未能完成，请重新校验。'}],false);} }
+        },()=>{host.current?.setAttribute('data-validation-failure',validationStage);callbacks.current.onDiagnostics([{code:validationStage,message:'JSON 校验未能完成，请重新校验。'}],false);});
       };
       change=model.onDidChangeContent(()=>{callbacks.current.onChange(model!.getValue());void validate();});
       instance.addAction({id:'configcenter.validate',label:'校验 JSON',run:()=>validate()});

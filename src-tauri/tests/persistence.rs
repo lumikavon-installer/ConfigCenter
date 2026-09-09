@@ -12,6 +12,7 @@ async fn json_and_unicode_boundaries_preserve_bytes_without_partial_objects() {
     for (i,body) in valid.iter().enumerate(){let saved=service.create_config(request(&space.id,&format!("root-{i}"),body)).await.unwrap();assert_eq!(&saved.body,body);}
     let invalid=[""," \r\n", "\u{feff}{}", r#"{"a":1,"a":2}"#,r#""\uD800""#,r#""\uDC00""#,"01","NaN","{\"x\":}"];
     let count=service.list_configs(&space.id).await.unwrap().len();
+    for absent in ["", "00000000000000000000000000000000"]{assert!(service.create_config(request(absent,"missing-space","{}")).await.is_err());}
     for body in invalid {assert!(service.create_config(request(&space.id,"invalid",body)).await.is_err());}
     assert_eq!(service.list_configs(&space.id).await.unwrap().len(),count);
     for name in ["Case","case","é","e\u{301}",&"🦀".repeat(128)] {let saved=service.create_config(request(&space.id,name,"{}")).await.unwrap();assert_eq!(saved.name,name);}

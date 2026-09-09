@@ -1,4 +1,5 @@
 #![cfg(feature="native-test")]
+#[path="../src/evidence.rs"]mod evidence;
 use configcenter::{application::ConfigService,domain::{SaveRequest,new_id,content_hash}};
 use std::{path::{Path,PathBuf},process::{Command,Stdio},time::{Duration,Instant}};
 use sqlx::SqlitePool;
@@ -32,7 +33,8 @@ async fn fixture()->(PathBuf,String,String){
 fn run_child(path:&Path,action:&str,id:&str,point:&str,mode:&str){
     let barrier=path.with_file_name("barrier.json");
     let mut command=Command::new(env!("CARGO_BIN_EXE_crash_fixture"));
-    command.args([path.to_str().unwrap(),action,id]).env("CONFIGCENTER_FAULT_POINT",point).env("CONFIGCENTER_FAULT_MODE",mode).env("CONFIGCENTER_FAULT_BARRIER",&barrier).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let stdout=path.with_file_name("child.stdout");let stderr=path.with_file_name("child.stderr");
+    command.args([path.to_str().unwrap(),action,id]).env("CONFIGCENTER_FAULT_POINT",point).env("CONFIGCENTER_FAULT_MODE",mode).env("CONFIGCENTER_FAULT_BARRIER",&barrier).stdin(Stdio::null()).stdout(std::fs::File::create(&stdout).unwrap()).stderr(std::fs::File::create(&stderr).unwrap());
     #[cfg(windows)]
     {use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
     let mut child=OwnedChild(command.spawn().unwrap());
@@ -40,22 +42,23 @@ fn run_child(path:&Path,action:&str,id:&str,point:&str,mode:&str){
     loop {
         if barrier.exists(){
             let evidence=std::fs::read_to_string(&barrier).unwrap();assert_eq!(evidence,point);
-            if mode=="hold"{child.0.kill().unwrap();let _=child.0.wait().unwrap();return;}
+            if mode=="hold"{child.0.kill().unwrap();let _=child.0.wait().unwrap();break;}
         }
-        if let Some(status)=child.0.try_wait().unwrap(){assert!(status.success(),"fixture failed: {point}/{mode}");assert!(barrier.exists(),"missing executed fault boundary: {point}/{mode}");return;}
+        if let Some(status)=child.0.try_wait().unwrap(){assert!(status.success(),"fixture failed: {point}/{mode}");assert!(barrier.exists(),"missing executed fault boundary: {point}/{mode}");break;}
         if Instant::now()>deadline{panic!("owned child timed out: {point}/{mode}");}
         std::thread::sleep(Duration::from_millis(10));
     }
+    for file in [stdout,stderr,barrier]{assert!(!evidence::contains_private(&std::fs::read(file).unwrap(),"CC_CRASH_CANARY_"),"private marker escaped into child output");}
 }
 #[tokio::test]
 async fn each_write_boundary_rolls_back_or_survives_owned_process_kill(){
-    let batch=Instant::now();let mut cases=0;
+    let batch=Instant::now();let mut cases=0;let mut executed=Vec::new();
     for action in ["create","update"] {for mode in ["error","hold"] {for point in ["after_claim","before_write","after_config","after_revision","after_audit","before_commit","after_commit"] {
         let (path,space,id)=fixture().await;let old=snapshot(&path).await;
         let target=if action=="create"{new_id().unwrap()}else{id.clone()};
         run_child(&path,action,&target,point,mode);
         let new=snapshot(&path).await;
-        if point!="after_commit"{assert_eq!(new,old,"mixed tuple at {action}/{point}/{mode}");}
+        if point!="after_commit"{assert!(new==old,"mixed tuple at {action}/{point}/{mode}");}
         else {
             assert_eq!(new.revisions.len(),old.revisions.len()+1);assert_eq!(new.receipts.len(),old.receipts.len()+1);
             assert!(new.revisions.contains(&old.revisions[0]));
@@ -64,10 +67,10 @@ async fn each_write_boundary_rolls_back_or_survives_owned_process_kill(){
             assert_eq!(view.body,"[9]");assert_eq!(view.body_hash,content_hash("[9]"));
             assert_eq!(view.parent_revision_id,if action=="update"{Some(old.configs[0].2.clone())}else{None});service.close().await;
         }
-        cases+=1;
+        cases+=1;executed.push(serde_json::json!({"operation":action,"mode":mode,"fault":point,"outcome":"passed"}));
     }}}
     assert_eq!(cases,28);assert!(batch.elapsed()<Duration::from_secs(60),"crash batch exceeded 60 seconds");
-    println!("CRASH_EVIDENCE:{}",serde_json::json!({"kind":"boundaries","cases":cases,"elapsedMs":batch.elapsed().as_millis(),"processKills":14,"injectedFailures":14}));
+    println!("CRASH_EVIDENCE:{}",serde_json::json!({"kind":"boundaries","cases":cases,"executed":executed,"outputScan":true,"elapsedMs":batch.elapsed().as_millis(),"processKills":14,"injectedFailures":14}));
 }
 
 #[tokio::test]
@@ -101,7 +104,7 @@ async fn real_busy_lock_rejects_then_recovers_without_a_partial_revision(){
 #[tokio::test]
 async fn secret_boundaries_preserve_native_root_nonce_ledger_and_atomic_business_state(){
     use configcenter::{secrets::SecretRequestService,vault::{WindowsTestVault,VaultPort,RootProvisioner}};
-    let batch=Instant::now();let mut cases=0;
+    let batch=Instant::now();let mut cases=0;let mut executed=Vec::new();
     for action in ["secret-create","secret-update"]{for mode in ["error","hold"]{for point in ["after_root","after_nonce_reservation","after_keyset","before_write","after_config","after_ciphertext","after_binding","after_revision","after_audit","before_commit","after_commit"]{
         let(path,space,id)=fixture().await;let old=snapshot(&path).await;
         let db=pool(&path).await;let dataset:String=sqlx::query_scalar("SELECT id FROM dataset_identity").fetch_one(&db).await.unwrap();db.close().await;
@@ -111,7 +114,7 @@ async fn secret_boundaries_preserve_native_root_nonce_ledger_and_atomic_business
         let target=if action=="secret-create"{new_id().unwrap()}else{id};
         run_child(&path,action,&target,point,mode);
         let after=snapshot(&path).await;
-        if point!="after_commit"{assert_eq!(after,old,"partial secret business state at {action}/{mode}/{point}");}
+        if point!="after_commit"{assert!(after==old,"partial secret business state at {action}/{mode}/{point}");}
         else{assert_eq!(after.keysets.len(),1);assert_eq!(after.ciphertexts.len(),1);assert_eq!(after.bindings.len(),1);assert_eq!(after.revisions.len(),old.revisions.len()+1);assert_eq!(after.receipts.len(),old.receipts.len()+1);assert!(after.revisions.contains(&old.revisions[0]));}
         let root_before=vault.read("").unwrap();assert_eq!(root_before.len(),32);
         let provisioner=RootProvisioner::new(vault.clone(),"owned test adapter".into());let reused=provisioner.load(point=="after_commit").await.unwrap();assert!(reused.bytes().as_slice()==root_before.as_slice());
@@ -121,9 +124,9 @@ async fn secret_boundaries_preserve_native_root_nonce_ledger_and_atomic_business
         let db=pool(&path).await;let reservations:i64=sqlx::query_scalar("SELECT count(*) FROM crypto_nonce_reservations").fetch_one(&db).await.unwrap();
         assert_eq!(reservations,if point=="after_root"{0}else if point=="after_nonce_reservation"{1}else{2});
         let domains:i64=sqlx::query_scalar("SELECT count(*) FROM keysets k JOIN crypto_nonce_reservations n ON n.id=k.reservation_id WHERE n.key_domain!=k.dataset_id||':root:1' OR n.purpose!='workspace-dek-wrap' OR n.nonce!=k.nonce").fetch_one(&db).await.unwrap();assert_eq!(domains,0);db.close().await;
-        for suffix in ["","-wal","-shm"]{if let Ok(bytes)=std::fs::read(format!("{}{suffix}",path.display())){assert!(!bytes.windows(b"CC_CRASH_CANARY_".len()).any(|v|v==b"CC_CRASH_CANARY_"));}}
-        vault.cleanup().unwrap();cases+=1;
+        for suffix in ["","-wal","-shm"]{if let Ok(bytes)=std::fs::read(format!("{}{suffix}",path.display())){assert!(!evidence::contains_private(&bytes,"CC_CRASH_CANARY_"));}}
+        vault.cleanup().unwrap();cases+=1;executed.push(serde_json::json!({"operation":action,"mode":mode,"fault":point,"outcome":"passed","canaryScan":true}));
     }}}
     assert_eq!(cases,44);assert!(batch.elapsed()<Duration::from_secs(60));
-    println!("CRASH_EVIDENCE:{}",serde_json::json!({"kind":"secret-boundaries","cases":cases,"processKills":22,"injectedFailures":22,"nativeRootReuse":true,"canaryScan":true,"elapsedMs":batch.elapsed().as_millis()}));
+    println!("CRASH_EVIDENCE:{}",serde_json::json!({"kind":"secret-boundaries","cases":cases,"executed":executed,"outputScan":true,"processKills":22,"injectedFailures":22,"nativeRootReuse":true,"canaryScan":true,"elapsedMs":batch.elapsed().as_millis()}));
 }
