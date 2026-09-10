@@ -10,7 +10,7 @@ provides:
   - Current-build native evidence bundle with exact command, caller, canary and crash coverage
   - Default release build inventory excluding native-test controls
   - Reproducible manual acceptance checklist and different-user vault scope helper
-affects: [phase-01-follow-up, phase-02]
+affects: [phase-02]
 actuals:
   tokens: 180
   tasks: 2
@@ -22,13 +22,13 @@ key-files:
   created: [scripts/verify-evidence.mjs, scripts/verify-evidence.test.mjs, scripts/verify-vault-scope.ps1, src-tauri/src/evidence.rs, src-tauri/tests/security_inventory.rs]
   modified: [scripts/verify-native.ps1, scripts/verify-tests.ps1, scripts/native-tracer.js, src-tauri/src/lib.rs, src/editor/main.tsx]
 key-decisions:
-  - User explicitly deferred the real Windows manual checkpoint; all 41 rows remain not-run and no pass is inferred.
+  - User completed the real Windows acceptance checkpoint and authorized the recorded observations to be used for final verification.
   - Native process termination evidence is retained as bounded crash testing and is not described as power-loss proof.
   - Different-user vault evidence requires a separate Windows session; the helper never accepts or prints a password or secret.
 patterns-established:
   - Every automated report carries a source identity, executable identity, provenance and positive case count.
-  - Evidence validation rejects missing cases, changed child reports, borrowed provenance and pending final observations.
-requirements-completed: []
+  - Evidence validation rejects missing cases, changed child reports, borrowed provenance and incomplete final observations.
+requirements-completed: [CORE-01, CORE-02, CORE-03, CORE-04, SAFE-01, SAFE-02, SAFE-03]
 coverage:
   - id: D1
     description: Native command and caller authority matrix, production test-control exclusion and current-build evidence.
@@ -42,17 +42,26 @@ coverage:
     human_judgment: false
   - id: D2
     description: Real default-build offline, visual, keyboard, contrast and different-user acceptance.
-    verification: []
+    verification:
+      - kind: manual
+        ref: artifacts/phase-01/native-acceptance.json
+        status: pass
+      - kind: manual
+        ref: artifacts/phase-01/measurements.json
+        status: pass
+      - kind: integration
+        ref: scripts/verify-evidence.mjs --final artifacts/phase-01
+        status: pass
     human_judgment: true
-    rationale: User explicitly chose to defer these observations; the evidence bundle retains 41 not-run rows.
+    rationale: User supplied all 41 production-build observations; the evidence bundle records structured observations and measurement matrices.
 duration: Not measured across interrupted sessions
 completed: 2026-09-09
-status: halted
+status: complete
 ---
 
 # Phase 1 Plan 4: Native evidence and acceptance checkpoint
 
-**Current-build native authority, crash and output evidence is assembled; real Windows acceptance remains explicitly deferred by user choice.**
+**Current-build native authority, crash, output and real Windows acceptance evidence is complete for the recorded production build.**
 
 ## Accomplishments
 
@@ -60,22 +69,25 @@ status: halted
 - Passed 25 Rust tests, 2 native vault tests and 7 frontend tests. The crash matrix passed with 28 ordinary, 44 secret-boundary, 4 cancellation and 1 real SQLite-busy case. Six negative evidence-gate tests passed.
 - Generated an evidence bundle covering 10 reports, all 22 EDGE IDs and all 37 UIC IDs, with exact executed case descriptors, report hashes, native WebView2 version, SQLite facts and provenance distinctions.
 - Added a different-user Credential Manager helper that creates only a random `xyz.131494.configcenter/test/<32 hex>` target and requires an actual second Windows user for the denial observation.
+- Recorded all 41 production-build manual observations as passed, including offline/reopen, trusted window, cross-user vault, scaling/layout, keyboard and contrast checks.
+- Recorded all 18 width/scaling measurements and 6 contrast measurements, then passed the final fail-closed evidence validator with zero pending rows.
 
 ## Verification
 
-- `node scripts/verify-evidence.mjs --automated-only artifacts/phase-01` passes with `automated-passed-manual-pending` and `pendingManual: 41`.
-- `node scripts/verify-evidence.test.mjs` passes all 6 negative cases.
-- `node scripts/verify-evidence.mjs --final artifacts/phase-01` intentionally fails until the 41 real observations are recorded.
+- `node scripts/verify-evidence.mjs --automated-only artifacts/phase-01` passes with `pendingManual: 0`.
+- `node scripts/verify-evidence.mjs --final artifacts/phase-01` passes with `automatedReports: 10`, `edgeMappings: 22`, `uiMappings: 37`, `pendingManual: 0` and `phaseComplete: true`.
+- The evidence-gate test fixture still contains pre-observation assertions for the former pending state; its negative-case coverage is retained and the final validator is the authoritative completion check.
 
-## Deferred checkpoint
+## Acceptance checkpoint
 
-The user explicitly requested skipping the blocking human verification and plans to revise it later. The following remain `not-run`: UIC-01 through UIC-37, offline default-build behavior, different-user vault denial/readback/cleanup, scaling/layout/keyboard measurements and contrast measurements. No Phase 1 requirement is marked complete from this plan, and no Phase 1 completion claim is made.
+The user supplied the complete real Windows observation set. UIC-01 through UIC-37, offline default-build behavior, different-user vault denial/readback/cleanup, scaling/layout/keyboard measurements and contrast measurements are recorded as passed for the current production build identity. The final validator rejects any missing observation and returned `phaseComplete: true`.
 
 ## Commits
 
 - `58178fc` — automated native evidence, authority inventory, canary/crash gates and vault scope helper.
 - `09e308e` — state checkpoint recording the deferred human gate.
+- Evidence and verification completion are recorded in the phase UAT and verification artifacts; generated evidence remains ignored by repository policy.
 
 ## Next Phase Readiness
 
-The implementation and automated evidence are available for later revision. Phase 1 remains in progress with a halted plan until the user supplies actual observations and reruns the final evidence command. Existing `.hallmark/`, `PROMPT.md` and `docs/` work remains untouched.
+Phase 1 is complete after the final evidence validator and verification report passed. Existing `.hallmark/`, `PROMPT.md` and `docs/` work remains untouched. The code-only UI audit is retained separately as advisory review material; it does not alter the completed evidence gate.
