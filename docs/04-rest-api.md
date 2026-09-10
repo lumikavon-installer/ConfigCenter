@@ -45,6 +45,14 @@
 
 列表查询参数：`q`、`workspaceId`、`format`、`tag`、`status`、`cursor`、`limit`。`limit` 默认 50，上限 200。
 
+### 3.1.1 本轮已交付的只读切片
+
+当前桌面应用只注册 `GET /api/v1/health/live` 和 `GET /api/v1/configs/{configId}`。监听器默认关闭，桌面界面显式启动后由 OS 分配端口并且只绑定 `127.0.0.1`；本轮没有 REST 写入、导入、秘密或空间修改路由。
+
+`GET /configs/{configId}?jsonPath=...` 可读取 JSON 配置的特定字段。`jsonPath` 是受限子集：根 `$`、字段 `.name` 或 `['name.with.dot']`、以及数组下标 `[0]`；最大 512 字节、32 段，不接受递归下降、通配符、过滤器、切片或脚本。未命中为 `404 JSONPATH_NOT_FOUND`，语法或 YAML 配置为 `400 JSONPATH_INVALID` / `JSONPATH_UNSUPPORTED_FORMAT`。返回体含实际 `configId`、`workspaceId`、`revisionId`、`jsonPath` 与 `value`。
+
+任何 `$configcenter.secretRef` 节点在完整读取和 JSONPath 投影前均替换为 `{"$configcenter":"redacted"}`；不会返回 secret ID、keyset ID、字段路径、generation 或明文。所有已交付响应设置 `Cache-Control: no-store`，`ETag` 为当前正文哈希的强 ETag。
+
 ### 3.2 Schema 与空间
 
 | 方法 | 路径 | Scope | 说明 |
@@ -108,20 +116,23 @@
 
 ```json
 {
-  "id": "cfg_01J...",
-  "workspaceId": "ws_personal",
+  "configId": "d7e6c4c6cc5a4ed4987914dd0d37ea32",
+  "workspaceId": "4b40f12c13b64802aaf87693f081aa42",
   "name": "Local API",
-  "format": "dotenv",
-  "content": "API_URL=http://127.0.0.1:3000\nAPI_TOKEN=${secret:sec_01J...}",
-  "secrets": [
-    {"path": "API_TOKEN", "configured": true, "reference": "sec_01J...", "updatedAt": "2026-09-04T12:00:00Z"}
-  ],
-  "revisionId": "rev_01J...",
-  "updatedAt": "2026-09-04T12:00:00Z"
+  "format": "json",
+  "content": {
+    "app": {
+      "database": {
+        "host": "127.0.0.1",
+        "password": {"$configcenter":"redacted"}
+      }
+    }
+  },
+  "revisionId": "7b1ac96a819a4de2967cdbbc808f943f"
 }
 ```
 
-响应头：`ETag: "cfg-v7-K3..."`。
+响应头：`ETag: "aebfbe0ca5097f2a735c6b1eaf6f5cd6c3f9d9a5d5d74150f87224439d609a52"`。
 
 PATCH：
 
