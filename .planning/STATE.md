@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-09-10)
 Phase: 2 — 日常配置库与编辑历史
 Plan: Not started
 Status: Phase 01 shipped — PR #1
-Last activity: 2026-09-10
+Last activity: 2026-09-10 - Completed quick task 260910-7gz: Open DevTool context menus (native click verification pending)
 
 Progress: Phase 01 plans 4/4 complete; Phase 2 is ready to plan; milestone percentage not calculated (future phases unscoped)
 
@@ -77,6 +77,12 @@ None yet.
 - Phase 6: rmcp 发布支持已有研究证据；目标宿主版本/可靠确认/conformance 尚未验收。
 - Phase 7: Windows/应用 ID 等假设、签名渠道、离线 WebView2 和卸载保留数据策略尚未确认。
 - 01-02 regression resolved. New migration 0002_operation_claims.sql is applied; secret bindings must use additive 0003 migration, not rewrite existing migration versions.
+
+### Quick Tasks Completed
+
+| # | Description | Date | Commit | Directory |
+|---|-------------|------|--------|-----------|
+| 260910-7gz | Open DevTool context menus; build/security checks passed, native click verification pending | 2026-09-10 | 85e434d | [260910-7gz-add-open-devtool-context-menu](./quick/260910-7gz-add-open-devtool-context-menu/) |
 
 ## Deferred Items
 
