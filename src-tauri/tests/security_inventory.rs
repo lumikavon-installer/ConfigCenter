@@ -8,14 +8,14 @@ fn canary_scanner_detects_each_encoding_and_accepts_clean_output(){
     for variant in variants{let mut output=b"prefix".to_vec();output.extend(variant);output.extend(b"suffix");assert!(evidence::contains_private(&output,&canary));}
     assert!(!evidence::contains_private(br#"{"body":"reference only"}"#,&canary));
 }
-const MAIN:[&str;7]=["list_workspaces","list_configs","read_config","create_config","update_config","exit_app","begin_secret_save"];
+const MAIN:[&str;9]=["list_workspaces","list_configs","read_config","create_config","update_config","exit_app","begin_secret_save","open_devtools","show_context_menu"];
 const PRIVATE:[&str;3]=["claim_secret_request","submit_secret_save","cancel_secret_save"];
 fn quoted(text:&str)->BTreeSet<String>{text.split('"').enumerate().filter(|(i,_)|i%2==1).map(|(_,s)|s.to_owned()).collect()}
 #[test]
 fn production_manifest_handler_and_capabilities_have_exact_authority(){
     let expected=MAIN.into_iter().chain(PRIVATE).map(String::from).collect::<BTreeSet<_>>();
     let build=include_str!("../build.rs").split("} else {").nth(1).unwrap().split(']').next().unwrap();assert_eq!(quoted(build),expected);
-    let source=include_str!("../src/lib.rs");
+    let source=include_str!("../src/lib.rs").replace("\r\n","\n");
     let handler=source.split("#[cfg(not(feature=\"native-test\"))]\n    let builder=builder.invoke_handler(tauri::generate_handler![").nth(1).unwrap().split(']').next().unwrap();
     assert_eq!(handler.split(',').map(|s|s.trim().to_owned()).collect::<BTreeSet<_>>(),expected);
     for (bytes,label,commands) in [(include_str!("../capabilities/main.json"),"main",MAIN.as_slice()),(include_str!("../capabilities/secret-entry.json"),"secret-entry",PRIVATE.as_slice())]{

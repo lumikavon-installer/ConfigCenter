@@ -11,6 +11,11 @@ import './tokens.css';
 import {reduceSaveState,type SaveState,type SaveEvent} from './save-state';
 import {runCurrentValidation} from './validation-state';
 
+async function openDevtools() {
+  try { await invoke('open_devtools'); }
+  catch { window.alert('无法打开 DevTools，请在 ConfigCenter 桌面应用中重试。'); }
+}
+
 self.MonacoEnvironment = { getWorker: (_moduleId, label) => label === 'json' ? new JsonWorker() : new EditorWorker() };
 jsonDefaults.setDiagnosticsOptions({ validate: true, allowComments: false, trailingCommas: 'error', enableSchemaRequest: false, schemas: [] });
 const id = () => crypto.randomUUID().replaceAll('-', '');
@@ -97,6 +102,7 @@ function JsonEditor({value,modelId,frozen,onChange,onDiagnostics,onReady}:Editor
       };
       change=model.onDidChangeContent(()=>{callbacks.current.onChange(model!.getValue());void validate();});
       instance.addAction({id:'configcenter.validate',label:'校验 JSON',run:()=>validate()});
+      instance.addAction({id:'configcenter.open-devtools',label:'Open DevTool',contextMenuGroupId:'9_devtools',contextMenuOrder:1,run:()=>openDevtools()});
       observer=new ResizeObserver(()=>instance.layout());observer.observe(host.current!);
       setFailed(false);setReady(true);callbacks.current.onReady(instance);void validate();
     }catch{setFailed(true);setReady(false);callbacks.current.onDiagnostics([{code:'EDITOR_UNAVAILABLE',message:'编辑器未能加载。请重试加载编辑器。'}],false);}
@@ -115,6 +121,16 @@ function ProblemsPanel({diagnostics,editor,pending}:{diagnostics:Diagnostic[];ed
   </section>;
 }
 function Workbench() {
+  useEffect(()=>{
+    const showMenu=(event:MouseEvent)=>{
+      // Monaco owns its rich editing menu and has the same DevTools action.
+      if(event.defaultPrevented||(event.target instanceof Element&&event.target.closest('.monaco-editor')))return;
+      event.preventDefault();
+      void invoke('show_context_menu').catch(()=>window.alert('无法打开右键菜单，请在 ConfigCenter 桌面应用中重试。'));
+    };
+    document.addEventListener('contextmenu',showMenu);
+    return()=>document.removeEventListener('contextmenu',showMenu);
+  },[]);
   const [spaces,setSpaces]=useState<Workspace[]>([]),[space,setSpace]=useState(''),[configs,setConfigs]=useState<ConfigView[]>([]);
   const [listLoading,setListLoading]=useState(true),[readLoading,setReadLoading]=useState(false),[readError,setReadError]=useState<'list'|'body'|null>(null);
   const [selected,setSelected]=useState<ConfigView|null>(null),[draftId,setDraftId]=useState<string|null>(null),[name,setName]=useState(''),[body,setBody]=useState('{}');

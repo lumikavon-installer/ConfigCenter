@@ -12,6 +12,24 @@ use application::ConfigService;
 use domain::*;
 use std::sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}};
 use tauri::{Emitter,Manager,Webview,WebviewWindow,WebviewWindowBuilder,WebviewUrl,State};
+use tauri::menu::ContextMenu;
+
+struct DesktopContextMenu(tauri::menu::Menu<tauri::Wry>);
+
+#[tauri::command]
+async fn open_devtools(webview:Webview,state:State<'_,CoreState>)->Result<(),SafeError>{
+    authorize_identity(&webview,&state)?;
+    if webview.label()!="main"{return Err(SafeError::new("ACCESS_DENIED"));}
+    webview.open_devtools();
+    Ok(())
+}
+
+#[tauri::command]
+async fn show_context_menu(webview:Webview,state:State<'_,CoreState>,menu:State<'_,DesktopContextMenu>)->Result<(),SafeError>{
+    authorize_identity(&webview,&state)?;
+    if webview.label()!="main"{return Err(SafeError::new("ACCESS_DENIED"));}
+    menu.0.popup(webview.window().clone()).map_err(|_|SafeError::new("UNSUPPORTED"))
+}
 
 pub struct CoreState { pub service:ConfigService, owned:Mutex<Option<WebviewWindow>>, exiting:AtomicBool,
     secrets:Arc<secrets::SecretRequestService>,trusted:Mutex<Option<TrustedWindow>>,secret_open:AtomicBool,
@@ -53,7 +71,7 @@ fn finish_secret(state:&CoreState,handle:&str,result:Result<ConfigView,SafeError
 async fn begin_secret_save(webview:Webview,state:State<'_,CoreState>,app:tauri::AppHandle,declaration:secrets::Declaration)->Result<ConfigView,SafeError>{
     authorize(&webview,&state)?;
     if state.secret_open.swap(true,Ordering::SeqCst){return Err(SafeError::new("DB_BUSY"));}
-    let built=WebviewWindowBuilder::new(&app,"secret-entry",WebviewUrl::App("secret-entry.html".into())).title("录入秘密 · ConfigCenter").inner_size(560.,640.).min_inner_size(320.,400.).visible(false).on_navigation(secret_origin).on_new_window(|_,_|tauri::webview::NewWindowResponse::Deny).on_page_load(|window,payload|{
+    let built=WebviewWindowBuilder::new(&app,"secret-entry",WebviewUrl::App("secret-entry.html".into())).devtools(false).title("录入秘密 · ConfigCenter").inner_size(560.,640.).min_inner_size(320.,400.).visible(false).on_navigation(secret_origin).on_new_window(|_,_|tauri::webview::NewWindowResponse::Deny).on_page_load(|window,payload|{
         #[cfg(feature="native-test")]
         if payload.event()==tauri::webview::PageLoadEvent::Finished {
             if let Ok(scenario)=std::env::var("CONFIGCENTER_NATIVE_SCENARIO") {
@@ -217,7 +235,7 @@ async fn native_test_report(webview:Webview,state:State<'_,CoreState>,app:tauri:
 }
 
 #[cfg(feature="native-test")]
-const ALL_COMMANDS:[&str;10]=["list_workspaces","list_configs","read_config","create_config","update_config","exit_app","begin_secret_save","claim_secret_request","submit_secret_save","cancel_secret_save"];
+const ALL_COMMANDS:[&str;12]=["list_workspaces","list_configs","read_config","create_config","update_config","exit_app","begin_secret_save","open_devtools","show_context_menu","claim_secret_request","submit_secret_save","cancel_secret_save"];
 #[cfg(feature="native-test")]
 struct StartupFaultVault{inner:Arc<dyn vault::VaultPort>,fail:AtomicBool}
 #[cfg(feature="native-test")]
@@ -227,7 +245,7 @@ impl vault::VaultPort for StartupFaultVault{
 }
 #[cfg(feature="native-test")]
 fn isolation_probe(app:&tauri::AppHandle,label:&str)->tauri::Result<()> {
-    let commands=if label=="isolation-probe"{ALL_COMMANDS.as_slice()}else{&ALL_COMMANDS[7..]};
+    let commands=if label=="isolation-probe"{ALL_COMMANDS.as_slice()}else{&ALL_COMMANDS[9..]};
     let script=include_str!("../../scripts/native-isolation.js").replace("__COMMANDS__",&serde_json::to_string(commands).unwrap());
     let window=WebviewWindowBuilder::new(app,label,WebviewUrl::App("index.html".into())).title("ConfigCenter authority test").visible(false).on_navigation(local_origin).on_new_window(|_,_|tauri::webview::NewWindowResponse::Deny).on_page_load(move|window,payload|{
         if payload.event()==tauri::webview::PageLoadEvent::Finished{let _=window.eval(&script);}
@@ -243,13 +261,13 @@ async fn native_isolation_report(webview:Webview,state:State<'_,CoreState>,app:t
     if std::env::var("CONFIGCENTER_NATIVE_SCENARIO").as_deref()!=Ok("isolation"){return Err(SafeError::new("ACCESS_DENIED"));}
     let label=webview.label().to_owned();
     if trusted_caller(&webview,&state).is_ok(){
-        let expected=["list_workspaces","list_configs","read_config","create_config","update_config","exit_app","begin_secret_save","cross-submit","cross-cancel","repeat-claim"];
+        let expected=["list_workspaces","list_configs","read_config","create_config","update_config","exit_app","begin_secret_save","open_devtools","show_context_menu","cross-submit","cross-cancel","repeat-claim"];
         if cases.len()!=expected.len()||cases.iter().zip(expected).any(|(case,name)|case["command"]!=name||case["denied"]!=true){return Err(SafeError::new("ACCESS_DENIED"));}
         state.isolation.lock().map_err(|_|SafeError::new("ACCESS_DENIED"))?.push(serde_json::json!({"caller":"owned-secret-entry","cases":cases,"noBusinessMutation":true}));return Ok(());
     }
     {let peer=state.peer.lock().map_err(|_|SafeError::new("ACCESS_DENIED"))?;let peer=peer.as_ref().ok_or_else(||SafeError::new("ACCESS_DENIED"))?;
     if peer.label()!=label||peer.hwnd().map_err(|_|SafeError::new("ACCESS_DENIED"))?!=webview.window().hwnd().map_err(|_|SafeError::new("ACCESS_DENIED"))?{return Err(SafeError::new("ACCESS_DENIED"));}}
-    let expected=if label=="isolation-probe"{ALL_COMMANDS.as_slice()}else if label=="secret-entry"{&ALL_COMMANDS[7..]}else{return Err(SafeError::new("ACCESS_DENIED"));};
+    let expected=if label=="isolation-probe"{ALL_COMMANDS.as_slice()}else if label=="secret-entry"{&ALL_COMMANDS[9..]}else{return Err(SafeError::new("ACCESS_DENIED"));};
     if cases.len()!=expected.len()||cases.iter().zip(expected).any(|(case,name)|case["command"]!=*name||case["denied"]!=true)||!navigation_stayed||!webview.url().is_ok_and(|url|local_origin(&url))||app.webview_windows().len()!=2{return Err(SafeError::new("ACCESS_DENIED"));}
     let space=state.service.list_workspaces().await?.remove(0);let rows=state.service.list_configs(&space.id).await?;
     if rows.len()!=1||serde_json::to_string(&rows).map_err(|_|SafeError::new("VALIDATION_FAILED"))?!=state.isolation_baseline||state.service.repository.has_keysets().await?{return Err(SafeError::new("ACCESS_DENIED"));}
@@ -261,9 +279,9 @@ async fn native_isolation_report(webview:Webview,state:State<'_,CoreState>,app:t
 pub fn run() {
     let builder=tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|app,_,_|{if let Some(window)=app.get_webview_window("main"){let _=window.set_focus();}}));
     #[cfg(feature="native-test")]
-    let builder=builder.invoke_handler(tauri::generate_handler![list_workspaces,list_configs,read_config,create_config,update_config,exit_app,begin_secret_save,claim_secret_request,submit_secret_save,cancel_secret_save,native_test_report,native_isolation_report,native_isolation_status]);
+    let builder=builder.invoke_handler(tauri::generate_handler![list_workspaces,list_configs,read_config,create_config,update_config,exit_app,begin_secret_save,open_devtools,show_context_menu,claim_secret_request,submit_secret_save,cancel_secret_save,native_test_report,native_isolation_report,native_isolation_status]);
     #[cfg(not(feature="native-test"))]
-    let builder=builder.invoke_handler(tauri::generate_handler![list_workspaces,list_configs,read_config,create_config,update_config,exit_app,begin_secret_save,claim_secret_request,submit_secret_save,cancel_secret_save]);
+    let builder=builder.invoke_handler(tauri::generate_handler![list_workspaces,list_configs,read_config,create_config,update_config,exit_app,begin_secret_save,open_devtools,show_context_menu,claim_secret_request,submit_secret_save,cancel_secret_save]);
     let app=builder.setup(|app|{
         // The first registered plugin has already acquired process ownership.
         let path=app.path().app_local_data_dir()?.join("development-v1").join("store.sqlite");
@@ -308,7 +326,17 @@ pub fn run() {
             app.add_capability(r#"{"identifier":"native-isolation-collector","windows":["isolation-probe","secret-entry"],"permissions":["allow-native-isolation-report"]}"#)?;
             app.add_capability(r#"{"identifier":"native-isolation-status","windows":["main"],"permissions":["allow-native-isolation-status"]}"#)?;
         }
-        let window=WebviewWindowBuilder::new(app,"main",WebviewUrl::App("index.html".into())).title("ConfigCenter").inner_size(1366.,900.).min_inner_size(320.,480.).on_navigation(local_origin).on_new_window(|_,_|tauri::webview::NewWindowResponse::Deny)
+        use tauri::menu::{Menu,MenuItem,PredefinedMenuItem};
+        let devtools=MenuItem::with_id(app,"open-devtools","Open DevTool",true,None::<&str>)?;
+        app.manage(DesktopContextMenu(Menu::with_items(app,&[
+            &PredefinedMenuItem::cut(app,None)?,
+            &PredefinedMenuItem::copy(app,None)?,
+            &PredefinedMenuItem::paste(app,None)?,
+            &PredefinedMenuItem::select_all(app,None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &devtools,
+        ])?));
+        let window=WebviewWindowBuilder::new(app,"main",WebviewUrl::App("index.html".into())).devtools(true).title("ConfigCenter").inner_size(1366.,900.).min_inner_size(320.,480.).on_navigation(local_origin).on_new_window(|_,_|tauri::webview::NewWindowResponse::Deny)
         .on_page_load(|window,payload|{
             #[cfg(feature="native-test")]
             if payload.event()==tauri::webview::PageLoadEvent::Finished {
@@ -321,6 +349,11 @@ pub fn run() {
             #[cfg(not(feature="native-test"))]
             let _=(window,payload);
         }).build()?;
+        window.on_menu_event(|window,event|{
+            if event.id().as_ref()=="open-devtools"&&window.label()=="main"{
+                if let Some(main)=window.get_webview_window("main"){main.open_devtools();}
+            }
+        });
         *app.state::<CoreState>().owned.lock().unwrap()=Some(window);
         #[cfg(feature="native-test")]
         if std::env::var("CONFIGCENTER_NATIVE_SCENARIO").as_deref()==Ok("isolation"){isolation_probe(app.handle(),"isolation-probe")?;}
