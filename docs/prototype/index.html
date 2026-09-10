@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ConfigCenter 原型</title>
+  <link rel="stylesheet" href="tokens.css">
+  <style>
+    /* Hallmark · genre: modern-minimal · macrostructure: Workbench · theme: Quiet-adapted · tone: technical · anchor hue: cobalt · enrichment: none · contrast: pass (46–50) · honest: pass (56) · chrome: pass (57) · tokens: pass (58) · responsive: pass (59, 61–68) · icons: pass (60) */
+    /* Hallmark · pre-emit critique: P5 H4 E4 S5 R5 V4 */
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; overflow-x: clip; }
+    body { font-family: var(--font-body); font-size: var(--text-base); color: var(--color-ink); background: var(--color-paper); line-height: 1.5; }
+    button, input, select, textarea { font: inherit; color: inherit; }
+    button, .nav-link, .tab { white-space: nowrap; }
+    button { min-height: var(--control-height); border: var(--rule-thin) solid var(--color-control-border); border-radius: var(--radius-md); background: var(--color-paper-raised); padding-inline: var(--space-sm); cursor: pointer; transition: background-color var(--dur-short) var(--ease-out), transform var(--dur-micro) var(--ease-out); }
+    button:hover { background: var(--color-paper-muted); }
+    button:active { transform: translateY(1px); }
+    button:disabled, button[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
+    button[data-state="loading"]::before { content: ""; display: inline-block; width: var(--space-sm); height: var(--space-sm); margin-inline-end: var(--space-xs); border: var(--rule-thin) solid currentColor; border-inline-end-color: transparent; border-radius: 999px; animation: spin var(--dur-long) linear infinite; }
+    button[data-state="error"] { color: var(--color-error); border-color: var(--color-error); }
+    button[data-state="success"] { color: var(--color-success); border-color: var(--color-success); }
+    :focus { outline: none; }
+    :focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+    .primary { background: var(--color-ink); color: var(--color-paper); border-color: var(--color-ink); }
+    .primary:hover { background: var(--color-ink-soft); color: var(--color-paper); }
+    .primary:focus-visible { outline-color: var(--color-focus); }
+    .danger { color: var(--color-error); }
+    .icon { width: var(--space-md); height: var(--space-md); stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+    .app { min-height: 100dvh; display: grid; grid-template-columns: var(--sidebar-width) var(--list-width) minmax(0, 1fr); background: var(--color-paper-raised); }
+    .sidebar { min-width: 0; display: flex; flex-direction: column; background: var(--color-paper); border-inline-end: var(--rule-thin) solid var(--color-rule); padding: var(--space-md); }
+    .brand { display: flex; align-items: center; gap: var(--space-xs); min-height: var(--control-height); margin-block-end: var(--space-lg); font-family: var(--font-display); font-weight: 700; letter-spacing: -.025em; }
+    .brand-mark { width: var(--space-lg); height: var(--space-lg); display: grid; place-items: center; border-radius: var(--radius-sm); background: var(--color-ink); color: var(--color-paper); font-family: var(--font-mono); font-size: var(--text-xs); }
+    .nav { display: grid; gap: var(--space-2xs); }
+    .nav-link { display: flex; align-items: center; gap: var(--space-sm); min-height: var(--control-height); width: 100%; border-color: transparent; background: transparent; text-align: start; color: var(--color-muted); }
+    .nav-link:hover { background: var(--color-paper-muted); color: var(--color-ink); }
+    .nav-link[aria-current="page"] { color: var(--color-ink); background: var(--color-paper-strong); }
+    .sidebar-status { margin-block-start: auto; padding-block-start: var(--space-md); border-block-start: var(--rule-thin) solid var(--color-rule); color: var(--color-muted); font-size: var(--text-sm); }
+    .status-row { display: flex; align-items: center; gap: var(--space-xs); }
+    .status-mark { width: var(--space-xs); height: var(--space-xs); border-radius: 999px; background: var(--color-warning); }
+    .list-pane { min-width: 0; display: flex; flex-direction: column; border-inline-end: var(--rule-thin) solid var(--color-rule); background: var(--color-paper-raised); }
+    .list-head { padding: var(--space-md); border-block-end: var(--rule-thin) solid var(--color-rule); display: grid; gap: var(--space-sm); }
+    .list-headline { display: flex; align-items: center; justify-content: space-between; gap: var(--space-xs); }
+    .list-close, .list-toggle { display: none; }
+    .scope-filters { display: flex; gap: var(--space-2xs); overflow-x: auto; }
+    .scope-filter { min-height: 2rem; padding-inline: var(--space-xs); border-color: transparent; color: var(--color-muted); }
+    .scope-filter[aria-pressed="true"] { color: var(--color-ink); border-color: var(--color-control-border); background: var(--color-paper-strong); }
+    .field { position: relative; }
+    .field label { display: block; margin-block-end: var(--space-2xs); font-size: var(--text-sm); color: var(--color-muted); }
+    input, select, textarea { width: 100%; min-height: var(--control-height); border: var(--rule-thin) solid var(--color-control-border); border-radius: var(--radius-md); outline: 2px solid transparent; outline-offset: 1px; background: var(--color-paper-raised); padding-inline: var(--space-sm); transition: background-color var(--dur-short) var(--ease-out); }
+    input:hover, select:hover, textarea:hover { background: var(--color-paper-muted); }
+    input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--color-focus); border-width: var(--rule-thin); }
+    input:disabled, select:disabled, textarea:disabled { opacity: .55; cursor: not-allowed; }
+    input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--color-error); }
+    input[aria-busy="true"], select[aria-busy="true"] { cursor: progress; background: var(--color-paper-muted); }
+    input[data-state="success"], select[data-state="success"] { border-color: var(--color-success); }
+    .helper { min-height: 1lh; margin-block-start: var(--space-2xs); color: var(--color-muted); font-size: var(--text-xs); }
+    .search { padding-inline-start: var(--space-xl); }
+    .search-icon { position: absolute; inset-inline-start: var(--space-sm); inset-block-start: 50%; transform: translateY(-50%); color: var(--color-muted); pointer-events: none; }
+    .filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-xs); }
+    .config-list { overflow: auto; padding: var(--space-xs); }
+    .config-item { width: 100%; text-align: start; min-height: auto; padding: var(--space-sm); margin-block-end: var(--space-2xs); border-color: transparent; background: transparent; }
+    .config-item[aria-current="true"] { border-color: var(--color-rule); background: var(--color-accent-soft); }
+    .config-title { display: flex; justify-content: space-between; align-items: center; gap: var(--space-xs); font-weight: 700; }
+    .config-meta { display: flex; flex-wrap: wrap; gap: var(--space-xs); margin-block-start: var(--space-2xs); color: var(--color-muted); font-size: var(--text-xs); }
+    .badge { display: inline-flex; align-items: center; gap: var(--space-2xs); min-height: var(--space-lg); padding-inline: var(--space-xs); border: var(--rule-thin) solid var(--color-rule); border-radius: 999px; font-size: var(--text-xs); color: var(--color-muted); background: var(--color-paper-raised); }
+    .badge.success { color: var(--color-success); border-color: var(--color-success); background: var(--color-success-soft); }
+    .workspace { min-width: 0; display: flex; flex-direction: column; background: var(--color-paper-raised); }
+    .topbar { min-height: calc(var(--control-height) + var(--space-md)); padding: var(--space-xs) var(--space-md); border-block-end: var(--rule-thin) solid var(--color-rule); display: flex; align-items: center; justify-content: space-between; gap: var(--space-md); }
+    .mobile-menu { display: none; }
+    .title-wrap { min-width: 0; }
+    h1, h2, h3 { margin: 0; font-family: var(--font-display); overflow-wrap: anywhere; min-width: 0; }
+    h1 { font-size: var(--text-lg); line-height: 1.2; letter-spacing: -.02em; }
+    h2 { font-size: var(--text-xl); line-height: 1.2; letter-spacing: -.02em; }
+    h3 { font-size: var(--text-md); }
+    .subtitle { margin: var(--space-2xs) 0 0; color: var(--color-muted); font-size: var(--text-sm); }
+    .toolbar { display: flex; align-items: center; gap: var(--space-xs); }
+    .toolbar[hidden] { display: none; }
+    .save-state { color: var(--color-muted); font-size: var(--text-sm); }
+    .screen { display: none; min-height: 0; flex: 1; }
+    .screen.active { display: flex; flex-direction: column; animation: fade-in var(--dur-short) var(--ease-out); }
+    .editor-layout { min-height: 0; flex: 1; display: grid; grid-template-rows: minmax(18rem, 1fr) auto; }
+    .editor { min-height: 18rem; display: grid; grid-template-columns: auto minmax(0, 1fr); overflow: auto; background: var(--color-paper-raised); font-family: var(--font-mono); font-size: var(--text-sm); line-height: 1.8; }
+    .line-numbers { padding: var(--space-lg) var(--space-sm); color: var(--color-faint); background: var(--color-paper-muted); border-inline-end: var(--rule-thin) solid var(--color-rule); text-align: end; user-select: none; }
+    .code-editor { min-width: 0; min-height: 18rem; border: 0; border-radius: 0; outline-offset: -2px; resize: none; padding: var(--space-lg); font-family: var(--font-mono); font-size: var(--text-sm); line-height: 1.8; white-space: pre; overflow: auto; background: var(--color-paper-raised); }
+    .problem-panel { border-block-start: var(--rule-thin) solid var(--color-rule); background: var(--color-paper); }
+    .problem-tabs { display: flex; align-items: center; gap: var(--space-md); min-height: var(--control-height); padding-inline: var(--space-md); border-block-end: var(--rule-thin) solid var(--color-rule); }
+    .tab { min-height: var(--control-height); border: 0; border-radius: 0; background: transparent; padding-inline: 0; color: var(--color-muted); }
+    .tab[aria-selected="true"] { color: var(--color-ink); box-shadow: inset 0 -2px var(--color-accent); }
+    .problems { min-height: 5rem; padding: var(--space-sm) var(--space-md); color: var(--color-muted); }
+    .problem { display: flex; align-items: flex-start; gap: var(--space-xs); color: var(--color-error); }
+    .content-page { padding: var(--space-lg); overflow: auto; }
+    .page-intro { max-width: 65ch; margin-block-end: var(--space-xl); }
+    .page-intro p { color: var(--color-muted); }
+    .section { margin-block-end: var(--space-xl); }
+    .section-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-md); margin-block-end: var(--space-md); }
+    .data-list { border-block-start: var(--rule-thin) solid var(--color-rule); }
+    .data-row { display: grid; grid-template-columns: minmax(8rem, 1.2fr) minmax(7rem, 1fr) minmax(6rem, .7fr) minmax(7rem, .8fr) auto; gap: var(--space-md); align-items: center; min-height: var(--space-2xl); padding: var(--space-sm) 0; border-block-end: var(--rule-thin) solid var(--color-rule); }
+    .data-row.header { min-height: var(--space-xl); color: var(--color-muted); font-size: var(--text-xs); }
+    .setting-row { display: grid; grid-template-columns: minmax(12rem, 1fr) minmax(14rem, 1fr); gap: var(--space-lg); align-items: center; padding: var(--space-md) 0; border-block-end: var(--rule-thin) solid var(--color-rule); }
+    .setting-copy p { margin: var(--space-2xs) 0 0; color: var(--color-muted); font-size: var(--text-sm); }
+    .switch { display: inline-flex; min-height: var(--control-height); align-items: center; gap: var(--space-sm); justify-self: end; }
+    .switch input { width: var(--space-xl); min-height: var(--space-lg); accent-color: var(--color-accent); }
+    .tabs { display: flex; gap: var(--space-lg); border-block-end: var(--rule-thin) solid var(--color-rule); margin-block-end: var(--space-lg); }
+    .interface-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(15rem, .65fr); gap: var(--space-xl); }
+    .kv { display: grid; grid-template-columns: 8rem minmax(0, 1fr); gap: var(--space-sm); padding: var(--space-sm) 0; border-block-end: var(--rule-thin) solid var(--color-rule); }
+    .kv dt { color: var(--color-muted); }
+    .kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: var(--text-sm); }
+    .notice { padding: var(--space-md); border: var(--rule-thin) solid var(--color-rule); border-radius: var(--radius-lg); background: var(--color-warning-soft); color: var(--color-ink-soft); }
+    .notice.error { background: var(--color-error-soft); border-color: var(--color-error); }
+    .history { display: grid; grid-template-columns: minmax(14rem, .7fr) minmax(0, 1.3fr); gap: var(--space-xl); }
+    .revision { display: block; width: 100%; text-align: start; margin-block-end: var(--space-xs); }
+    .diff { min-height: 20rem; margin: 0; padding: var(--space-md); overflow: auto; background: var(--color-paper-muted); border: var(--rule-thin) solid var(--color-rule); border-radius: var(--radius-md); font-family: var(--font-mono); font-size: var(--text-sm); }
+    .minus { color: var(--color-error); } .plus { color: var(--color-success); }
+    .steps { display: flex; gap: var(--space-sm); flex-wrap: wrap; margin-block: var(--space-lg); }
+    .step { display: inline-flex; align-items: center; gap: var(--space-xs); color: var(--color-muted); }
+    .step strong { width: var(--space-lg); height: var(--space-lg); display: grid; place-items: center; border: var(--rule-thin) solid var(--color-rule); border-radius: 999px; font-family: var(--font-mono); font-size: var(--text-xs); }
+    .step.current { color: var(--color-ink); } .step.current strong { border-color: var(--color-accent); color: var(--color-accent); }
+    .import-actions { display: flex; justify-content: flex-end; gap: var(--space-xs); margin-block-start: var(--space-lg); }
+    .import-stage[hidden], .import-result[hidden], [role="tabpanel"][hidden] { display: none; }
+    .import-result { margin-block-start: var(--space-lg); }
+    .command-list { display: grid; gap: var(--space-xs); margin-block-start: var(--space-md); }
+    .command-item { width: 100%; text-align: start; display: flex; justify-content: space-between; }
+    dialog { width: min(32rem, calc(100% - var(--space-xl))); border: var(--rule-thin) solid var(--color-rule); border-radius: var(--radius-lg); padding: 0; color: var(--color-ink); background: var(--color-paper-raised); box-shadow: 0 var(--space-xs) var(--space-xl) var(--color-overlay); }
+    dialog::backdrop { background: var(--color-overlay); }
+    dialog[open] { animation: dialog-in var(--dur-long) var(--ease-out); }
+    .dialog-body { padding: var(--space-lg); }
+    .dialog-actions { display: flex; justify-content: flex-end; gap: var(--space-xs); padding: var(--space-md) var(--space-lg); border-block-start: var(--rule-thin) solid var(--color-rule); }
+    .toast { position: fixed; inset-inline-end: var(--space-md); inset-block-end: var(--space-md); z-index: var(--z-toast); display: none; align-items: center; gap: var(--space-sm); max-width: 24rem; padding: var(--space-sm) var(--space-md); border: var(--rule-thin) solid var(--color-rule-strong); border-radius: var(--radius-md); color: var(--color-paper); background: var(--color-ink); }
+    .toast.show { display: flex; animation: toast-in var(--dur-long) var(--ease-out); }
+    .toast button { color: var(--color-paper); background: transparent; border-color: var(--color-rule-strong); }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+    @keyframes dialog-in { from { opacity: 0; transform: scale(.98); } to { opacity: 1; transform: none; } }
+    @keyframes toast-in { from { opacity: 0; transform: translateY(var(--space-xs)); } to { opacity: 1; transform: none; } }
+    @media (min-width: 90rem) { :root { --list-width: 22rem; } }
+    @media (max-width: 75rem) {
+      .data-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-xs) var(--space-md); align-items: start; }
+      .data-row.header { display: none; }
+    }
+    @media (max-width: 60rem) {
+      .app { grid-template-columns: var(--sidebar-width) minmax(0, 1fr); }
+      .list-pane { display: none; }
+      .list-pane.compact-open { display: flex; position: fixed; inset-block: 0; inset-inline-start: var(--sidebar-width); width: min(var(--list-width), calc(100vw - var(--sidebar-width))); z-index: var(--z-modal); box-shadow: var(--space-xs) 0 var(--space-xl) var(--color-overlay); }
+      .list-close, .list-toggle { display: inline-grid; place-items: center; }
+      .interface-grid, .history { grid-template-columns: minmax(0, 1fr); }
+    }
+    @media (max-width: 40rem) {
+      .app { display: block; }
+      .sidebar { display: none; position: fixed; inset: 0 auto 0 0; width: min(18rem, 82%); z-index: var(--z-modal); box-shadow: var(--space-xs) 0 var(--space-xl) var(--color-overlay); }
+      .sidebar.open { display: flex; }
+      .list-pane.compact-open { inset-inline-start: 0; width: min(20rem, 90vw); }
+      .mobile-menu { display: inline-grid; place-items: center; }
+      .topbar { align-items: flex-start; flex-wrap: wrap; }
+      .toolbar { width: 100%; overflow-x: auto; }
+      .content-page { padding: var(--space-md); }
+      .data-row, .data-row.header { grid-template-columns: minmax(0, 1fr); gap: var(--space-2xs); }
+      .data-row.header { display: none; }
+      .setting-row { grid-template-columns: minmax(0, 1fr); }
+      .switch { justify-self: start; }
+      .kv { grid-template-columns: minmax(0, 1fr); }
+      .section-head { align-items: flex-start; flex-direction: column; }
+      .tabs { overflow-x: auto; }
+    }
+    @media (hover: hover) and (pointer: fine) { .config-item:hover { background: var(--color-paper-muted); } }
+    @media (pointer: coarse) { button, .nav-link, input, select { min-height: var(--control-height); } }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; scroll-behavior: auto !important; }
+    }
+  </style>
+</head>
+<body>
+  <svg aria-hidden="true" class="sr-only"><defs>
+    <symbol id="i-library" viewBox="0 0 24 24"><path d="M4 5h16v14H4zM8 5v14M4 9h4"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="12" r="4"/><path d="m12 12 8 0m-3 0v3m-3-3v2"/></symbol>
+    <symbol id="i-history" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2-5.3L4 9"/><path d="M4 4v5h5m3-2v5l3 2"/></symbol>
+    <symbol id="i-transfer" viewBox="0 0 24 24"><path d="M4 7h13m-3-3 3 3-3 3M20 17H7m3-3-3 3 3 3"/></symbol>
+    <symbol id="i-plug" viewBox="0 0 24 24"><path d="M8 3v5m8-5v5M6 8h12v3a6 6 0 0 1-12 0zm6 9v4"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M19 5l-2 2M7 17l-2 2"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
+  </defs></svg>
+  <div class="app">
+    <aside class="sidebar" id="sidebar" aria-label="主导航">
+      <div class="brand"><span class="brand-mark">CC</span><span>ConfigCenter</span></div>
+      <nav class="nav">
+        <button class="nav-link" data-screen="library" aria-current="page"><svg class="icon"><use href="#i-library"/></svg>配置库</button>
+        <button class="nav-link" data-screen="vault"><svg class="icon"><use href="#i-key"/></svg>密钥保险箱</button>
+        <button class="nav-link" data-screen="history"><svg class="icon"><use href="#i-history"/></svg>版本历史</button>
+        <button class="nav-link" data-screen="transfer"><svg class="icon"><use href="#i-transfer"/></svg>导入与导出</button>
+        <button class="nav-link" data-screen="interfaces"><svg class="icon"><use href="#i-plug"/></svg>接口中心</button>
+        <button class="nav-link" data-screen="settings"><svg class="icon"><use href="#i-settings"/></svg>设置</button>
+      </nav>
+      <div class="sidebar-status"><div class="status-row"><span class="status-mark" aria-hidden="true"></span><svg class="icon"><use href="#i-lock"/></svg><span>秘密已锁定</span></div><p>非秘密配置仍可编辑</p></div>
+    </aside>
+
+    <section class="list-pane" id="config-pane" aria-label="配置列表">
+      <div class="list-head">
+        <div class="list-headline"><strong>配置列表</strong><button class="list-close" id="list-close" aria-label="关闭配置列表">关闭</button></div>
+        <div class="field"><label class="sr-only" for="search">搜索配置</label><svg class="icon search-icon"><use href="#i-search"/></svg><input id="search" class="search" type="search" placeholder="搜索名称、标签或内容" autocomplete="off"></div>
+        <div class="filters"><select id="format-filter" aria-label="格式"><option value="all">全部格式</option><option value="json">JSON</option><option value="yaml">YAML</option><option value="toml">TOML</option><option value="dotenv">dotenv</option><option value="text">纯文本</option></select><select id="space-filter" aria-label="空间"><option value="all">全部空间</option><option value="personal">Personal</option><option value="work">Work</option></select></div>
+        <div class="scope-filters" aria-label="配置范围"><button class="scope-filter" data-scope="active" aria-pressed="true">全部</button><button class="scope-filter" data-scope="favorite" aria-pressed="false">收藏</button><button class="scope-filter" data-scope="archived" aria-pressed="false">已归档</button><button class="scope-filter" data-scope="deleted" aria-pressed="false">回收站</button></div>
+        <div class="helper" id="search-count" aria-live="polite">3 个配置</div>
+      </div>
+      <div class="config-list" id="config-list">
+        <button class="config-item" aria-current="true" data-config="local" data-name="Local API development dotenv" data-format="dotenv" data-space="personal" data-status="active" data-favorite="true"><span class="config-title">Local API <span class="badge success">已配置 1 项秘密</span></span><span class="config-meta"><span>dotenv</span><span>personal</span><span>刚刚</span></span></button>
+        <button class="config-item" data-config="git" data-name="Git identity personal toml" data-format="toml" data-space="personal" data-status="active" data-favorite="false"><span class="config-title">Git identity</span><span class="config-meta"><span>TOML</span><span>personal</span><span>昨天</span></span></button>
+        <button class="config-item" data-config="editor" data-name="Editor defaults work json schema" data-format="json" data-space="work" data-status="active" data-favorite="true"><span class="config-title">Editor defaults <span class="badge">Schema</span></span><span class="config-meta"><span>JSON</span><span>work</span><span>9月2日</span></span></button>
+        <button class="config-item" data-config="archive" data-name="Legacy proxy archived yaml" data-format="yaml" data-space="work" data-status="archived" data-favorite="false"><span class="config-title">Legacy proxy <span class="badge">已归档</span></span><span class="config-meta"><span>YAML</span><span>work</span><span>8月12日</span></span></button>
+        <button class="config-item" data-config="trash" data-name="Old notes recycle bin text" data-format="text" data-space="personal" data-status="deleted" data-favorite="false"><span class="config-title">Old notes <span class="badge">7 天后清除</span></span><span class="config-meta"><span>纯文本</span><span>personal</span><span>回收站</span></span></button>
+      </div>
+    </section>
+
+    <main class="workspace" id="main" tabindex="-1">
+      <header class="topbar">
+        <button class="mobile-menu" id="mobile-menu" aria-label="打开导航" aria-expanded="false" aria-controls="sidebar"><svg class="icon"><use href="#i-menu"/></svg></button>
+        <button class="list-toggle" id="list-toggle" aria-expanded="false" aria-controls="config-pane"><svg class="icon"><use href="#i-library"/></svg><span>配置列表</span></button>
+        <div class="title-wrap"><h1 id="screen-title">Local API</h1><p class="subtitle" id="screen-subtitle">personal / development · dotenv</p></div>
+        <div class="toolbar" id="editor-toolbar"><span class="save-state" id="save-state" aria-live="polite">已保存</span><button id="validate">校验</button><button id="format">格式化</button><button class="primary" id="save">保存更改</button></div>
+      </header>
+
+      <section class="screen active" data-page="library">
+        <div class="editor-layout">
+          <div class="editor" aria-label="配置编辑器"><div class="line-numbers" aria-hidden="true">1<br>2<br>3<br>4</div><textarea class="code-editor" id="code" spellcheck="false" aria-label="Local API 配置正文">API_URL=http://127.0.0.1:3000
+API_TOKEN=${secret:sec_local_api}
+LOG_LEVEL=debug
+FEATURE_CACHE=true</textarea></div>
+          <section class="problem-panel" aria-label="编辑器问题"><div class="problem-tabs" role="tablist"><button class="tab problem-tab" id="problem-tab" role="tab" aria-selected="true" aria-controls="problem-panel" tabindex="0">问题 <span id="problem-count">0</span></button><button class="tab problem-tab" id="revision-tab" role="tab" aria-selected="false" aria-controls="revision-panel" tabindex="-1">修订 rev_07</button></div><div class="problems" id="problem-panel" role="tabpanel" aria-labelledby="problem-tab">没有发现问题。秘密引用保持脱敏。</div><div class="problems" id="revision-panel" role="tabpanel" aria-labelledby="revision-tab" hidden>当前修订 rev_07 · 来自桌面端 · 今天 09:42</div></section>
+        </div>
+      </section>
+
+      <section class="screen" data-page="vault">
+        <div class="content-page"><div class="page-intro"><h2>密钥保险箱</h2><p>这里管理秘密的引用和状态。秘密值不会进入编辑器、REST、MCP、日志或版本历史。</p></div>
+          <div class="section"><div class="section-head"><h3>字段绑定</h3><button id="lock-all"><svg class="icon"><use href="#i-lock"/></svg> 锁定全部</button></div>
+            <div class="data-list"><div class="data-row header"><span>配置</span><span>字段</span><span>状态</span><span>更新时间</span><span>操作</span></div>
+              <div class="data-row"><strong>Local API</strong><code>API_TOKEN</code><span class="badge success">已配置</span><span>今天 09:42</span><button class="secret-action" data-field="API_TOKEN">替换</button></div>
+              <div class="data-row"><strong>Registry mirror</strong><code>PASSWORD</code><span class="badge">未配置</span><span>—</span><button class="secret-action" data-field="PASSWORD">设置</button></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="screen" data-page="history">
+        <div class="content-page"><div class="page-intro"><h2>版本历史</h2><p>恢复历史会创建新修订，旧记录保持不可变。</p></div>
+          <div class="history"><div><button class="revision" aria-pressed="true" data-revision="rev_07"><strong>rev_07 · 当前</strong><br><span class="subtitle">今天 09:42 · desktop</span></button><button class="revision" aria-pressed="false" data-revision="rev_06"><strong>rev_06 · 更新端口</strong><br><span class="subtitle">昨天 18:06 · REST</span></button><button class="revision" aria-pressed="false" data-revision="rev_05"><strong>rev_05 · 初始导入</strong><br><span class="subtitle">9月2日 · import</span></button></div>
+            <div><div class="section-head"><h3 id="diff-title">rev_06 → rev_07</h3><button id="restore-version">恢复为新版本</button></div><pre class="diff" id="diff-content"><span class="minus">- API_URL=http://127.0.0.1:8081</span>
+<span class="plus">+ API_URL=http://127.0.0.1:3000</span>
+  API_TOKEN=${secret:sec_local_api}
+  LOG_LEVEL=debug</pre></div></div>
+        </div>
+      </section>
+
+      <section class="screen" data-page="transfer">
+        <div class="content-page"><div class="page-intro"><h2>导入与导出</h2><p>导入先预检和处理冲突，再用单一提交计划写入。普通导出不包含秘密。</p></div>
+          <div class="toolbar"><button id="start-import" class="primary">导入配置</button><button id="export">导出所选</button></div>
+          <div id="import-workflow" hidden><div class="steps" aria-label="导入步骤"><span class="step current" data-step="1"><strong>1</strong>选择</span><span class="step" data-step="2"><strong>2</strong>预检</span><span class="step" data-step="3"><strong>3</strong>冲突</span><span class="step" data-step="4"><strong>4</strong>确认</span><span class="step" data-step="5"><strong>5</strong>结果</span></div>
+            <div class="import-stage" id="import-select"><div class="notice">演示文件：configcenter-demo.zip · 3 项配置 · 普通脱敏导入。</div><div class="import-actions"><button id="cancel-import">取消</button><button class="primary" id="run-preflight">选择并预检</button></div></div>
+            <div class="import-stage" id="import-conflicts" hidden><div class="data-list"><div class="data-row header"><span>配置</span><span>检查结果</span><span>策略</span><span>影响</span><span></span></div><div class="data-row"><strong>Local API</strong><span class="badge">同名冲突</span><select aria-label="Local API 冲突策略"><option>跳过</option><option>重命名</option><option>替换为新修订</option><option>按字段合并</option></select><span>保留历史</span><span></span></div><div class="data-row"><strong>Shell notes</strong><span class="badge">纯文本冲突</span><select aria-label="Shell notes 冲突策略"><option>跳过</option><option>重命名</option><option>替换为新修订</option><option disabled>按字段合并（格式不支持）</option></select><span>禁止字段合并</span><span></span></div><div class="data-row"><strong>Editor defaults</strong><span class="badge success">通过</span><span>创建</span><span>新增 1 项</span><span></span></div></div>
+            <div class="notice">预检完成：3 项配置，2 项冲突，不含秘密。纯文本不支持字段合并；提交前会再次检查当前修订。</div><div class="import-actions"><button id="back-import">返回</button><button class="primary" id="commit-import">提交导入</button></div></div>
+          </div>
+          <div class="import-result notice" id="import-result" hidden role="status"><strong>导入完成</strong><p>创建 1 项、替换 1 项、跳过 1 项；没有导入秘密。</p></div>
+        </div>
+      </section>
+
+      <section class="screen" data-page="interfaces">
+        <div class="content-page"><div class="page-intro"><h2>接口中心</h2><p>REST 和 MCP 默认关闭。回环地址只限制远程网络，不替代身份认证。</p></div>
+          <div class="tabs" role="tablist" aria-label="接口类型"><button class="tab interface-tab" id="interface-rest-tab" role="tab" aria-selected="true" aria-controls="interface-rest" tabindex="0" data-interface="rest">REST API</button><button class="tab interface-tab" id="interface-mcp-tab" role="tab" aria-selected="false" aria-controls="interface-mcp" tabindex="-1" data-interface="mcp">MCP</button><button class="tab interface-tab" id="interface-skill-tab" role="tab" aria-selected="false" aria-controls="interface-skill" tabindex="-1" data-interface="skill">Agent Skill</button></div>
+          <div class="interface-grid"><div id="interface-detail"><div id="interface-rest" role="tabpanel" aria-labelledby="interface-rest-tab"><div class="section-head"><h3>REST API</h3><label class="switch"><input id="rest-toggle" type="checkbox">启用</label></div><dl><div class="kv"><dt>地址</dt><dd>http://127.0.0.1:49152/api/v1</dd></div><div class="kv"><dt>认证</dt><dd>Bearer ••••••••••••••••</dd></div><div class="kv"><dt>跨域</dt><dd>默认拒绝</dd></div><div class="kv"><dt>权限</dt><dd>configs:read</dd></div></dl></div><div id="interface-mcp" role="tabpanel" aria-labelledby="interface-mcp-tab" hidden><div class="section-head"><h3>MCP</h3></div><dl><div class="kv"><dt>传输</dt><dd>stdio（P0）· Streamable HTTP（P1）</dd></div><div class="kv"><dt>版本</dt><dd>2026-07-28</dd></div><div class="kv"><dt>能力</dt><dd>config_list · config_get · config_validate</dd></div></dl></div><div id="interface-skill" role="tabpanel" aria-labelledby="interface-skill-tab" hidden><div class="section-head"><h3>Agent Skill</h3></div><dl><div class="kv"><dt>位置</dt><dd>.agents/skills/config-center-ui-prototype-designer</dd></div><div class="kv"><dt>凭据</dt><dd>不存储；由调用通道授予</dd></div><div class="kv"><dt>策略</dt><dd>MCP 优先 · REST 回退</dd></div></dl></div></div><aside class="notice"><strong>秘密边界</strong><p>agent-safe API 只返回已配置状态和不透明引用，不提供秘密明文读写字段。</p><button id="rotate-token">轮换 token</button></aside></div>
+        </div>
+      </section>
+
+      <section class="screen" data-page="settings">
+        <div class="content-page"><div class="page-intro"><h2>设置</h2><p>系统能力均以操作系统回读状态为准；应用期望值不能冒充实际状态。</p></div>
+          <section class="section"><h3>启动与托盘</h3><div class="setting-row"><div class="setting-copy"><strong>开机静默自启</strong><p>启动时不显示窗口、不抢焦点，可从系统设置关闭。</p></div><label class="switch"><input id="autostart" type="checkbox">当前系统状态：关闭</label></div><div class="setting-row"><div class="setting-copy"><strong>关闭主窗口</strong><p>保留托盘服务和本地接口。</p></div><select aria-label="关闭主窗口行为"><option>隐藏到托盘</option><option>退出应用</option></select></div></section>
+          <section class="section"><h3>安全</h3><div class="setting-row"><div class="setting-copy"><strong>自动锁定</strong><p>清除内存中的秘密缓存。</p></div><select aria-label="自动锁定时间"><option>15 分钟</option><option>5 分钟</option><option>30 分钟</option><option>系统锁屏时</option></select></div><div class="setting-row"><div class="setting-copy"><strong>操作系统密钥存储</strong><p>不可用时涉及秘密的操作会安全失败。</p></div><span class="badge success">可用</span></div></section>
+          <section class="section"><h3>编辑器</h3><div class="setting-row"><div class="setting-copy"><strong>Monaco 字号</strong><p>仅影响编辑器，不改变配置内容。</p></div><select aria-label="Monaco 编辑器字号"><option>14 px</option><option>13 px</option><option>16 px</option></select></div><div class="setting-row"><div class="setting-copy"><strong>保存前格式化</strong><p>仅对有安全格式化器的结构化格式生效。</p></div><label class="switch"><input type="checkbox" checked>启用</label></div></section>
+          <section class="section"><h3>数据与备份</h3><div class="setting-row"><div class="setting-copy"><strong>SQLite 数据库</strong><p>WAL · foreign keys · 上次检查今天 09:40</p></div><span class="badge success">可用</span></div><div class="setting-row"><div class="setting-copy"><strong>本机恢复备份</strong><p>尚未创建；不自动包含操作系统密钥库。</p></div><button id="backup">立即备份</button></div></section>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="secret-dialog" aria-labelledby="secret-title"><form method="dialog"><div class="dialog-body"><h2 id="secret-title">替换秘密</h2><p class="subtitle">旧值不会显示；保存后当前引用会原子更新。</p><div class="field"><label for="secret-value">新秘密</label><input id="secret-value" type="password" autocomplete="new-password" aria-describedby="secret-help"><div class="helper" id="secret-help">值只发送给本地受保护写入流程。</div></div></div><div class="dialog-actions"><button value="cancel">取消</button><button value="confirm" class="primary" id="save-secret">保存秘密</button></div></form></dialog>
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title"><form method="dialog"><div class="dialog-body"><h2 id="confirm-title">确认提交导入</h2><p>将创建 1 项配置，并按所选策略处理 2 项冲突。提交时会重新检查当前修订。</p></div><div class="dialog-actions"><button value="cancel">取消</button><button value="confirm" class="primary" id="confirm-import">确认提交</button></div></form></dialog>
+  <dialog id="command-dialog" aria-labelledby="command-title"><div class="dialog-body"><h2 id="command-title">命令面板</h2><p class="subtitle">Ctrl/⌘ + Shift + P</p><div class="command-list"><button class="command-item" data-command="library"><span>打开配置库</span><kbd>G L</kbd></button><button class="command-item" data-command="transfer"><span>导入配置</span><kbd>G I</kbd></button><button class="command-item" data-command="interfaces"><span>查看接口中心</span><kbd>G A</kbd></button><button class="command-item" data-command="settings"><span>打开设置</span><kbd>G S</kbd></button></div></div><div class="dialog-actions"><button id="close-command">关闭</button></div></dialog>
+  <div class="toast" id="toast" role="status" aria-live="polite"><span id="toast-text">操作未完成。</span><button id="toast-action">重试</button></div>
+  <div id="announcer" class="sr-only" aria-live="polite"></div>
+
+  <script src="prototype.js"></script>
+</body>
+</html>

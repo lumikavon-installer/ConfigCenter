@@ -1,0 +1,71 @@
+version: 1
+mode: create
+date: 2026-09-04
+product: ConfigCenter
+inferred_context:
+  audience: "熟悉 JSON、YAML、TOML 与 .env 的个人开发者和高级用户"
+  primary_job: "搜索、编辑、校验并安全保存本地配置"
+  tone: "technical, restrained, trustworthy"
+  target: "Tauri desktop; Windows first"
+design_agent:
+  selection: auto-default
+  source: "DESIGN-default.md"
+  reason: "用户要求端到端自动完成且未指定视觉方向"
+  keep:
+    - warm-paper canvas
+    - compact three-zone workbench
+    - cobalt focus accent
+    - four-point spacing rhythm
+  override:
+    - "移除装饰性 glassmorphism 与 blur"
+    - "不使用紫色渐变或助手人格装饰"
+style_recipe:
+  primary: linear
+  secondary: [tufte-dataink]
+  reason: "配置中心需要开发者工具的高效导航与低装饰数据表达"
+  avoid: [marketing-hero, decorative-gradient, card-grid, fake-metrics]
+positioning:
+  narrative_role: "个人配置工作台"
+  viewing_distance: "办公桌面 0.6–1m"
+  visual_temperature: "calm-authoritative"
+  capacity_check: "216px 导航 + 320px 对象列表 + 自适应编辑区；小屏逐级折叠"
+hallmark:
+  status: applied
+  genre: modern-minimal
+  macrostructure: Workbench
+  theme: Quiet-adapted
+  enrichment: none
+  page_chrome: "desktop application shell; landing-page nav/footer archetypes not applicable"
+  pre_emit_critique:
+    philosophy: 5
+    hierarchy: 4
+    execution: 4
+    specificity: 5
+    restraint: 5
+    variety: 4
+tokens:
+  color:
+    paper: "oklch(97% 0.008 80)"
+    surface: "oklch(99% 0.004 80)"
+    surface_muted: "oklch(94% 0.008 80)"
+    rule: "oklch(84% 0.010 250)"
+    ink: "oklch(20% 0.012 250)"
+    muted: "oklch(43% 0.012 250)"
+    accent: "oklch(52% 0.19 255)"
+    focus: "oklch(45% 0.20 255)"
+    error: "oklch(48% 0.19 25)"
+    success: "oklch(42% 0.12 150)"
+  typography:
+    display: "Geist, IBM Plex Sans, Segoe UI, sans-serif"
+    body: "IBM Plex Sans, Segoe UI, sans-serif"
+    mono: "JetBrains Mono, Cascadia Code, monospace"
+  spacing_base: 4
+  radius: [4, 6, 8]
+  motion: "120/220/300ms; transform and opacity only; reduced motion supported"
+assets:
+  external: none
+  icons: "single inline stroke set; decorative SVG aria-hidden"
+wireframe_confirmation:
+  status: auto_proceeded
+  reason: "用户已要求自动完成完整设计，不单独暂停确认"
+
