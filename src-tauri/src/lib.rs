@@ -10,11 +10,37 @@ pub mod secrets;
 mod evidence;
 use application::ConfigService;
 use domain::*;
-use std::sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}};
+use std::{sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}},time::{Duration,Instant}};
+use argon2::{Argon2,PasswordHash,PasswordHasher,PasswordVerifier};
+use zeroize::Zeroize;
 use tauri::{Emitter,Manager,Webview,WebviewWindow,WebviewWindowBuilder,WebviewUrl,State};
 use tauri::menu::ContextMenu;
+use tauri::{menu::{Menu,MenuItem,PredefinedMenuItem},tray::{MouseButton,MouseButtonState,TrayIconBuilder,TrayIconEvent}};
+use tauri_plugin_autostart::ManagerExt;
 
 struct DesktopContextMenu(tauri::menu::Menu<tauri::Wry>);
+#[allow(dead_code)] // The managed value owns the native icon for the process lifetime.
+struct DesktopTray(tauri::tray::TrayIcon<tauri::Wry>);
+
+struct LockStatus { password_configured:bool, locked:bool, idle_timeout:Duration, last_activity:Instant, failures:u8, retry_after:Instant }
+struct AppLock(Mutex<LockStatus>);
+impl AppLock {
+    fn new(settings:&crate::sqlite::StoredDesktopSettings)->Self{Self(Mutex::new(LockStatus{password_configured:settings.password_verifier.is_some(),locked:settings.password_verifier.is_some(),idle_timeout:Duration::from_secs(settings.idle_timeout_seconds.into()),last_activity:Instant::now(),failures:0,retry_after:Instant::now()}))}
+    fn update_settings(&self,settings:&crate::sqlite::StoredDesktopSettings)->bool{self.0.lock().is_ok_and(|mut lock|{let was_locked=lock.locked;lock.idle_timeout=Duration::from_secs(settings.idle_timeout_seconds.into());lock.password_configured=settings.password_verifier.is_some();if !lock.password_configured{lock.locked=false;}if lock.password_configured&&lock.last_activity.elapsed()>=lock.idle_timeout{lock.locked=true;}!was_locked&&lock.locked})}
+    fn record_activity(&self){if let Ok(mut lock)=self.0.lock(){if !lock.locked{lock.last_activity=Instant::now();}}}
+    fn lock_now(&self)->bool{self.0.lock().is_ok_and(|mut lock|{if !lock.password_configured||lock.locked{return false;}lock.locked=true;true})}
+    fn lock_if_idle(&self)->bool{self.0.lock().is_ok_and(|mut lock|{if lock.password_configured&&!lock.locked&&lock.last_activity.elapsed()>=lock.idle_timeout{lock.locked=true;true}else{false}})}
+    fn is_locked(&self)->bool{self.0.lock().map(|lock|lock.password_configured&&lock.locked).unwrap_or(true)}
+    fn verify_locked(lock:&mut LockStatus,verifier:&str,password:&str,unlock:bool)->Result<(),SafeError>{
+        if !lock.password_configured{return Ok(());}if Instant::now()<lock.retry_after{return Err(SafeError::new("PASSWORD_INVALID"));}
+        let parsed=PasswordHash::new(verifier).map_err(|_|SafeError::new("STORAGE_CORRUPT"))?;
+        if Argon2::default().verify_password(password.as_bytes(),&parsed).is_ok(){if unlock{lock.locked=false;lock.last_activity=Instant::now();}lock.failures=0;lock.retry_after=Instant::now();Ok(())}
+        else{lock.failures=lock.failures.saturating_add(1).min(6);lock.retry_after=Instant::now()+Duration::from_secs(1_u64<<lock.failures);Err(SafeError::new("PASSWORD_INVALID"))}
+    }
+    fn verify(&self,verifier:&str,password:&str)->Result<(),SafeError>{let mut lock=self.0.lock().map_err(|_|SafeError::new("ACCESS_DENIED"))?;Self::verify_locked(&mut lock,verifier,password,false)}
+    fn verify_and_unlock(&self,verifier:&str,password:&str)->Result<(),SafeError>{let mut lock=self.0.lock().map_err(|_|SafeError::new("ACCESS_DENIED"))?;Self::verify_locked(&mut lock,verifier,password,true)}
+    fn password_set(&self){if let Ok(mut lock)=self.0.lock(){lock.password_configured=true;lock.locked=false;lock.last_activity=Instant::now();lock.failures=0;}}
+}
 
 #[tauri::command]
 async fn open_devtools(webview:Webview,state:State<'_,CoreState>)->Result<(),SafeError>{
@@ -31,9 +57,67 @@ async fn show_context_menu(webview:Webview,state:State<'_,CoreState>,menu:State<
     menu.0.popup(webview.window().clone()).map_err(|_|SafeError::new("UNSUPPORTED"))
 }
 
+fn show_main(app:&tauri::AppHandle){if let Some(window)=app.get_webview_window("main"){let _=window.show();let _=window.unminimize();let _=window.set_focus();}}
+fn request_exit_confirmation(app:&tauri::AppHandle){let state=app.state::<CoreState>();state.exit_pending.store(true,Ordering::SeqCst);show_main(app);if let Some(window)=app.get_webview_window("main"){let _=window.emit("configcenter:close-requested",());}}
+async fn clear_locked_state(app:&tauri::AppHandle){
+    let state=app.state::<CoreState>();
+    state.secrets.invalidate_all().await;
+    let trusted=state.trusted.lock().ok().and_then(|guard|guard.as_ref().map(|entry|(entry.handle.clone(),entry.owner)));
+    if let Some((handle,owner))=trusted {let _=state.secrets.cancel(&handle,owner).await;finish_secret(&state,&handle,Err(SafeError::new("APP_LOCKED")));}
+    if let Some(main)=app.get_webview_window("main"){let _=main.emit("configcenter:locked",());}
+}
+async fn ensure_unlocked(app:&tauri::AppHandle)->Result<(),SafeError>{
+    let state=app.state::<CoreState>();
+    if state.lock.lock_if_idle(){clear_locked_state(app).await;}
+    if state.lock.is_locked(){return Err(SafeError::new("APP_LOCKED"));}Ok(())
+}
+fn settings_view(stored:&crate::sqlite::StoredDesktopSettings,autostart_enabled:bool,lock:&AppLock)->DesktopSettingsView{DesktopSettingsView{close_to_tray:stored.close_to_tray,autostart_enabled,idle_timeout_seconds:stored.idle_timeout_seconds,password_configured:stored.password_verifier.is_some(),locked:lock.is_locked()}}
+async fn desktop_settings_view(app:&tauri::AppHandle)->Result<DesktopSettingsView,SafeError>{
+    let state=app.state::<CoreState>();let stored=state.service.desktop_settings().await?;let transitioned=state.lock.update_settings(&stored);
+    if transitioned||state.lock.lock_if_idle(){clear_locked_state(app).await;}
+    let autostart_enabled=app.autolaunch().is_enabled().map_err(|_|SafeError::new("AUTOSTART_ERROR"))?;
+    Ok(settings_view(&stored,autostart_enabled,&state.lock))
+}
+
+#[tauri::command]
+async fn get_desktop_settings(webview:Webview,state:State<'_,CoreState>,app:tauri::AppHandle)->Result<DesktopSettingsView,SafeError>{authorize(&webview,&state)?;desktop_settings_view(&app).await}
+#[tauri::command]
+async fn update_desktop_settings(webview:Webview,state:State<'_,CoreState>,app:tauri::AppHandle,input:DesktopSettingsInput)->Result<DesktopSettingsView,SafeError>{
+    authorize(&webview,&state)?;ensure_unlocked(&app).await?;
+    if !(60..=86_400).contains(&input.idle_timeout_seconds){return Err(SafeError::new("VALIDATION_FAILED"));}
+    let stored=state.service.desktop_settings().await?;let manager=app.autolaunch();let was_enabled=manager.is_enabled().map_err(|_|SafeError::new("AUTOSTART_ERROR"))?;
+    if input.autostart_enabled!=was_enabled {let result=if input.autostart_enabled{manager.enable()}else{manager.disable()};result.map_err(|_|SafeError::new("AUTOSTART_ERROR"))?;}
+    if let Err(error)=state.service.update_desktop_settings(input.close_to_tray,input.idle_timeout_seconds).await{
+        if input.autostart_enabled!=was_enabled{let _=if was_enabled{manager.enable()}else{manager.disable()};}return Err(error);
+    }
+    let updated=crate::sqlite::StoredDesktopSettings{close_to_tray:input.close_to_tray,idle_timeout_seconds:input.idle_timeout_seconds,password_verifier:stored.password_verifier};
+    if state.lock.update_settings(&updated){clear_locked_state(&app).await;}
+    Ok(settings_view(&updated,input.autostart_enabled,&state.lock))
+}
+#[tauri::command]
+async fn set_lock_password(webview:Webview,state:State<'_,CoreState>,app:tauri::AppHandle,input:PasswordChangeInput)->Result<DesktopSettingsView,SafeError>{
+    authorize(&webview,&state)?;let stored=state.service.desktop_settings().await?;let autostart_enabled=app.autolaunch().is_enabled().map_err(|_|SafeError::new("AUTOSTART_ERROR"))?;
+    if input.new_password.chars().count()<12||input.new_password.len()>4096{return Err(SafeError::new("PASSWORD_REQUIRED"));}
+    if let Some(verifier)=stored.password_verifier.as_deref(){let current=input.current_password.as_deref().ok_or_else(||SafeError::new("PASSWORD_INVALID"))?;state.lock.verify(verifier,current)?;}
+    let verifier=Argon2::default().hash_password(input.new_password.as_bytes()).map_err(|_|SafeError::new("RNG_ERROR"))?.to_string();
+    state.service.update_password_verifier(verifier).await?;state.lock.password_set();
+    let updated=crate::sqlite::StoredDesktopSettings{close_to_tray:stored.close_to_tray,idle_timeout_seconds:stored.idle_timeout_seconds,password_verifier:Some(String::new())};
+    Ok(settings_view(&updated,autostart_enabled,&state.lock))
+}
+#[tauri::command]
+async fn unlock_app(webview:Webview,state:State<'_,CoreState>,app:tauri::AppHandle,mut password:String)->Result<DesktopSettingsView,SafeError>{
+    let result=async {authorize(&webview,&state)?;let stored=state.service.desktop_settings().await?;let autostart_enabled=app.autolaunch().is_enabled().map_err(|_|SafeError::new("AUTOSTART_ERROR"))?;let verifier=stored.password_verifier.as_deref().ok_or_else(||SafeError::new("VALIDATION_FAILED"))?;
+    state.lock.verify_and_unlock(verifier,&password)?;Ok(settings_view(&stored,autostart_enabled,&state.lock))}.await;
+    password.zeroize();result
+}
+#[tauri::command]
+async fn lock_app(webview:Webview,state:State<'_,CoreState>,app:tauri::AppHandle)->Result<(),SafeError>{authorize(&webview,&state)?;if state.lock.lock_now(){clear_locked_state(&app).await;}Ok(())}
+#[tauri::command]
+async fn record_activity(webview:Webview,state:State<'_,CoreState>,app:tauri::AppHandle)->Result<(),SafeError>{authorize_identity(&webview,&state)?;if state.lock.lock_if_idle(){clear_locked_state(&app).await;}else{state.lock.record_activity();}Ok(())}
+
 pub struct CoreState { pub service:ConfigService, owned:Mutex<Option<WebviewWindow>>, exiting:AtomicBool,
-    secrets:Arc<secrets::SecretRequestService>,trusted:Mutex<Option<TrustedWindow>>,secret_open:AtomicBool,
-    startup_error:Mutex<Option<SafeError>>,
+    secrets:Arc<secrets::SecretRequestService>,trusted:Mutex<Option<TrustedWindow>>,secret_open:AtomicBool,exit_pending:AtomicBool,
+    startup_error:Mutex<Option<SafeError>>,lock:AppLock,
     #[cfg(feature="native-test")]
     peer:Mutex<Option<WebviewWindow>>,
     #[cfg(feature="native-test")]
@@ -70,6 +154,7 @@ fn finish_secret(state:&CoreState,handle:&str,result:Result<ConfigView,SafeError
 #[tauri::command]
 async fn begin_secret_save(webview:Webview,state:State<'_,CoreState>,app:tauri::AppHandle,declaration:secrets::Declaration)->Result<ConfigView,SafeError>{
     authorize(&webview,&state)?;
+    ensure_unlocked(&app).await?;
     if state.secret_open.swap(true,Ordering::SeqCst){return Err(SafeError::new("DB_BUSY"));}
     let built=WebviewWindowBuilder::new(&app,"secret-entry",WebviewUrl::App("secret-entry.html".into())).devtools(false).title("录入秘密 · ConfigCenter").inner_size(560.,640.).min_inner_size(320.,400.).visible(false).on_navigation(secret_origin).on_new_window(|_,_|tauri::webview::NewWindowResponse::Deny).on_page_load(|window,payload|{
         #[cfg(feature="native-test")]
@@ -106,7 +191,7 @@ async fn claim_secret_request(webview:Webview,state:State<'_,CoreState>)->Result
 }
 #[tauri::command]
 async fn submit_secret_save(webview:Webview,state:State<'_,CoreState>,app:tauri::AppHandle,input:secrets::PrivateInput)->Result<(),SafeError>{
-    let(handle,owner)=trusted_caller(&webview,&state)?;
+    ensure_unlocked(&app).await?;let(handle,owner)=trusted_caller(&webview,&state)?;
     if input.handle!=handle{return Err(SafeError::new("ACCESS_DENIED"));}
     #[cfg(feature="native-test")]
     if std::env::var("CONFIGCENTER_NATIVE_SCENARIO").is_ok_and(|scenario|matches!(scenario.as_str(),"secrets"|"secret-states"|"isolation")||scenario.starts_with("secret-failure-")) {state.test_canaries.lock().map_err(|_|SafeError::new("ACCESS_DENIED"))?.extend(input.values.iter().cloned().map(zeroize::Zeroizing::new));}
@@ -185,7 +270,9 @@ async fn update_config(webview:Webview,state:State<'_,CoreState>,request:serde_j
     Ok(committed)
 }
 #[tauri::command]
-async fn exit_app(webview:Webview,state:State<'_,CoreState>,app:tauri::AppHandle)->Result<(),SafeError>{authorize_identity(&webview,&state)?;state.service.close().await;state.exiting.store(true,Ordering::SeqCst);app.exit(0);Ok(())}
+async fn confirm_exit(webview:Webview,state:State<'_,CoreState>,app:tauri::AppHandle)->Result<(),SafeError>{authorize_identity(&webview,&state)?;if !state.exit_pending.swap(false,Ordering::SeqCst){return Err(SafeError::new("ACCESS_DENIED"));}state.service.close().await;state.exiting.store(true,Ordering::SeqCst);app.exit(0);Ok(())}
+#[tauri::command]
+async fn cancel_exit_confirmation(webview:Webview,state:State<'_,CoreState>)->Result<(),SafeError>{authorize_identity(&webview,&state)?;state.exit_pending.store(false,Ordering::SeqCst);Ok(())}
 
 #[cfg(feature="native-test")]
 #[tauri::command]
@@ -235,7 +322,7 @@ async fn native_test_report(webview:Webview,state:State<'_,CoreState>,app:tauri:
 }
 
 #[cfg(feature="native-test")]
-const ALL_COMMANDS:[&str;12]=["list_workspaces","list_configs","read_config","create_config","update_config","exit_app","begin_secret_save","open_devtools","show_context_menu","claim_secret_request","submit_secret_save","cancel_secret_save"];
+const ALL_COMMANDS:[&str;19]=["list_workspaces","list_configs","read_config","create_config","update_config","confirm_exit","cancel_exit_confirmation","begin_secret_save","open_devtools","show_context_menu","claim_secret_request","submit_secret_save","cancel_secret_save","get_desktop_settings","update_desktop_settings","set_lock_password","unlock_app","lock_app","record_activity"];
 #[cfg(feature="native-test")]
 struct StartupFaultVault{inner:Arc<dyn vault::VaultPort>,fail:AtomicBool}
 #[cfg(feature="native-test")]
@@ -245,7 +332,7 @@ impl vault::VaultPort for StartupFaultVault{
 }
 #[cfg(feature="native-test")]
 fn isolation_probe(app:&tauri::AppHandle,label:&str)->tauri::Result<()> {
-    let commands=if label=="isolation-probe"{ALL_COMMANDS.as_slice()}else{&ALL_COMMANDS[9..]};
+    let commands=if label=="isolation-probe"{ALL_COMMANDS.as_slice()}else{&ALL_COMMANDS[10..]};
     let script=include_str!("../../scripts/native-isolation.js").replace("__COMMANDS__",&serde_json::to_string(commands).unwrap());
     let window=WebviewWindowBuilder::new(app,label,WebviewUrl::App("index.html".into())).title("ConfigCenter authority test").visible(false).on_navigation(local_origin).on_new_window(|_,_|tauri::webview::NewWindowResponse::Deny).on_page_load(move|window,payload|{
         if payload.event()==tauri::webview::PageLoadEvent::Finished{let _=window.eval(&script);}
@@ -261,13 +348,13 @@ async fn native_isolation_report(webview:Webview,state:State<'_,CoreState>,app:t
     if std::env::var("CONFIGCENTER_NATIVE_SCENARIO").as_deref()!=Ok("isolation"){return Err(SafeError::new("ACCESS_DENIED"));}
     let label=webview.label().to_owned();
     if trusted_caller(&webview,&state).is_ok(){
-        let expected=["list_workspaces","list_configs","read_config","create_config","update_config","exit_app","begin_secret_save","open_devtools","show_context_menu","cross-submit","cross-cancel","repeat-claim"];
+        let expected=["list_workspaces","list_configs","read_config","create_config","update_config","confirm_exit","cancel_exit_confirmation","begin_secret_save","open_devtools","show_context_menu","cross-submit","cross-cancel","repeat-claim"];
         if cases.len()!=expected.len()||cases.iter().zip(expected).any(|(case,name)|case["command"]!=name||case["denied"]!=true){return Err(SafeError::new("ACCESS_DENIED"));}
         state.isolation.lock().map_err(|_|SafeError::new("ACCESS_DENIED"))?.push(serde_json::json!({"caller":"owned-secret-entry","cases":cases,"noBusinessMutation":true}));return Ok(());
     }
     {let peer=state.peer.lock().map_err(|_|SafeError::new("ACCESS_DENIED"))?;let peer=peer.as_ref().ok_or_else(||SafeError::new("ACCESS_DENIED"))?;
     if peer.label()!=label||peer.hwnd().map_err(|_|SafeError::new("ACCESS_DENIED"))?!=webview.window().hwnd().map_err(|_|SafeError::new("ACCESS_DENIED"))?{return Err(SafeError::new("ACCESS_DENIED"));}}
-    let expected=if label=="isolation-probe"{ALL_COMMANDS.as_slice()}else if label=="secret-entry"{&ALL_COMMANDS[9..]}else{return Err(SafeError::new("ACCESS_DENIED"));};
+    let expected=if label=="isolation-probe"{ALL_COMMANDS.as_slice()}else if label=="secret-entry"{&ALL_COMMANDS[10..]}else{return Err(SafeError::new("ACCESS_DENIED"));};
     if cases.len()!=expected.len()||cases.iter().zip(expected).any(|(case,name)|case["command"]!=*name||case["denied"]!=true)||!navigation_stayed||!webview.url().is_ok_and(|url|local_origin(&url))||app.webview_windows().len()!=2{return Err(SafeError::new("ACCESS_DENIED"));}
     let space=state.service.list_workspaces().await?.remove(0);let rows=state.service.list_configs(&space.id).await?;
     if rows.len()!=1||serde_json::to_string(&rows).map_err(|_|SafeError::new("VALIDATION_FAILED"))?!=state.isolation_baseline||state.service.repository.has_keysets().await?{return Err(SafeError::new("ACCESS_DENIED"));}
@@ -277,17 +364,21 @@ async fn native_isolation_report(webview:Webview,state:State<'_,CoreState>,app:t
 }
 
 pub fn run() {
-    let builder=tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|app,_,_|{if let Some(window)=app.get_webview_window("main"){let _=window.set_focus();}}));
+    let silent=std::env::args().skip(1).any(|arg|arg=="--silent");
+    let builder=tauri::Builder::default()
+        .plugin(tauri_plugin_autostart::Builder::new().args(["--silent"]).build())
+        .plugin(tauri_plugin_single_instance::init(|app,args,_|{if !args.iter().any(|arg|arg=="--silent"){show_main(app);}}));
     #[cfg(feature="native-test")]
-    let builder=builder.invoke_handler(tauri::generate_handler![list_workspaces,list_configs,read_config,create_config,update_config,exit_app,begin_secret_save,open_devtools,show_context_menu,claim_secret_request,submit_secret_save,cancel_secret_save,native_test_report,native_isolation_report,native_isolation_status]);
+    let builder=builder.invoke_handler(tauri::generate_handler![list_workspaces,list_configs,read_config,create_config,update_config,confirm_exit,cancel_exit_confirmation,begin_secret_save,open_devtools,show_context_menu,claim_secret_request,submit_secret_save,cancel_secret_save,get_desktop_settings,update_desktop_settings,set_lock_password,unlock_app,lock_app,record_activity,native_test_report,native_isolation_report,native_isolation_status]);
     #[cfg(not(feature="native-test"))]
-    let builder=builder.invoke_handler(tauri::generate_handler![list_workspaces,list_configs,read_config,create_config,update_config,exit_app,begin_secret_save,open_devtools,show_context_menu,claim_secret_request,submit_secret_save,cancel_secret_save]);
-    let app=builder.setup(|app|{
+    let builder=builder.invoke_handler(tauri::generate_handler![list_workspaces,list_configs,read_config,create_config,update_config,confirm_exit,cancel_exit_confirmation,begin_secret_save,open_devtools,show_context_menu,claim_secret_request,submit_secret_save,cancel_secret_save,get_desktop_settings,update_desktop_settings,set_lock_password,unlock_app,lock_app,record_activity]);
+    let app=builder.setup(move |app|{
         // The first registered plugin has already acquired process ownership.
         let path=app.path().app_local_data_dir()?.join("development-v1").join("store.sqlite");
         #[cfg(feature="native-test")]
         let path=std::env::var("CONFIGCENTER_NATIVE_DATASET").map(std::path::PathBuf::from).unwrap_or(path);
         let service=tauri::async_runtime::block_on(ConfigService::open(&path))?;
+        let desktop_settings=tauri::async_runtime::block_on(service.desktop_settings())?;
         #[cfg(feature="native-test")]
         let isolation_baseline=tauri::async_runtime::block_on(async{let space=service.list_workspaces().await?.remove(0);serde_json::to_string(&service.list_configs(&space.id).await?).map_err(|_|SafeError::new("VALIDATION_FAILED"))})?;
         let vault:Arc<dyn vault::VaultPort>=Arc::new(vault::WindowsCredentialVault);
@@ -305,7 +396,7 @@ pub fn run() {
         let secrets=Arc::new(secrets::SecretRequestService::new(service.clone(),vault));
         let startup_error=tauri::async_runtime::block_on(secrets.authenticate_stored()).err();
         app.manage(CoreState{service,owned:Mutex::new(None),exiting:AtomicBool::new(false),
-            secrets,trusted:Mutex::new(None),secret_open:AtomicBool::new(false),startup_error:Mutex::new(startup_error),
+            secrets,trusted:Mutex::new(None),secret_open:AtomicBool::new(false),exit_pending:AtomicBool::new(false),startup_error:Mutex::new(startup_error),lock:AppLock::new(&desktop_settings),
             #[cfg(feature="native-test")]
             peer:Mutex::new(None),
             #[cfg(feature="native-test")]
@@ -326,7 +417,6 @@ pub fn run() {
             app.add_capability(r#"{"identifier":"native-isolation-collector","windows":["isolation-probe","secret-entry"],"permissions":["allow-native-isolation-report"]}"#)?;
             app.add_capability(r#"{"identifier":"native-isolation-status","windows":["main"],"permissions":["allow-native-isolation-status"]}"#)?;
         }
-        use tauri::menu::{Menu,MenuItem,PredefinedMenuItem};
         let devtools=MenuItem::with_id(app,"open-devtools","Open DevTool",true,None::<&str>)?;
         app.manage(DesktopContextMenu(Menu::with_items(app,&[
             &PredefinedMenuItem::cut(app,None)?,
@@ -336,7 +426,16 @@ pub fn run() {
             &PredefinedMenuItem::separator(app)?,
             &devtools,
         ])?));
-        let window=WebviewWindowBuilder::new(app,"main",WebviewUrl::App("index.html".into())).devtools(true).title("ConfigCenter").inner_size(1366.,900.).min_inner_size(320.,480.).on_navigation(local_origin).on_new_window(|_,_|tauri::webview::NewWindowResponse::Deny)
+        let tray_open=MenuItem::with_id(app,"tray-open","打开 ConfigCenter",true,None::<&str>)?;
+        let tray_lock=MenuItem::with_id(app,"tray-lock","锁定秘密",true,None::<&str>)?;
+        let tray_exit=MenuItem::with_id(app,"tray-exit","退出应用",true,None::<&str>)?;
+        let tray_menu=Menu::with_items(app,&[&tray_open,&tray_lock,&PredefinedMenuItem::separator(app)?,&tray_exit])?;
+        let mut tray_builder=TrayIconBuilder::with_id("configcenter-tray").tooltip("ConfigCenter").menu(&tray_menu).show_menu_on_left_click(false)
+            .on_menu_event(|app,event|match event.id.as_ref(){"tray-open"=>show_main(app),"tray-lock"=>{let handle=app.clone();tauri::async_runtime::spawn(async move{let state=handle.state::<CoreState>();if state.lock.lock_now(){clear_locked_state(&handle).await;}});},"tray-exit"=>request_exit_confirmation(app),_=>{}})
+            .on_tray_icon_event(|tray,event|{if matches!(event,TrayIconEvent::Click{button:MouseButton::Left,button_state:MouseButtonState::Up,..}){show_main(tray.app_handle());}});
+        if let Some(icon)=app.default_window_icon(){tray_builder=tray_builder.icon(icon.clone());}
+        app.manage(DesktopTray(tray_builder.build(app)?));
+        let window=WebviewWindowBuilder::new(app,"main",WebviewUrl::App("index.html".into())).devtools(true).visible(!silent).title("ConfigCenter").inner_size(1366.,900.).min_inner_size(320.,480.).on_navigation(local_origin).on_new_window(|_,_|tauri::webview::NewWindowResponse::Deny)
         .on_page_load(|window,payload|{
             #[cfg(feature="native-test")]
             if payload.event()==tauri::webview::PageLoadEvent::Finished {
@@ -355,6 +454,7 @@ pub fn run() {
             }
         });
         *app.state::<CoreState>().owned.lock().unwrap()=Some(window);
+        let idle_app=app.handle().clone();tauri::async_runtime::spawn(async move{loop{tokio::time::sleep(Duration::from_secs(15)).await;let state=idle_app.state::<CoreState>();if state.lock.lock_if_idle(){clear_locked_state(&idle_app).await;}}});
         #[cfg(feature="native-test")]
         if std::env::var("CONFIGCENTER_NATIVE_SCENARIO").as_deref()==Ok("isolation"){isolation_probe(app.handle(),"isolation-probe")?;}
         #[cfg(feature="native-test")]
@@ -376,7 +476,15 @@ pub fn run() {
                     let identity=state.trusted.lock().ok().and_then(|guard|guard.as_ref().map(|t|(t.handle.clone(),t.owner)));
                     if let Some((handle,owner))=identity{if state.secrets.cancel(&handle,owner).await.is_ok(){finish_secret(&state,&handle,Err(SafeError::new("SECRET_CANCELLED")));}}
                 });
-            }else if let Some(window)=app.get_webview_window("main"){let _=window.emit("configcenter:close-requested",());}
+            }else if label=="main"{
+                let handle=app.clone();tauri::async_runtime::spawn(async move{
+                    let state=handle.state::<CoreState>();
+                    match state.service.desktop_settings().await {
+                        Ok(settings) if settings.close_to_tray=>{if let Some(window)=handle.get_webview_window("main"){let _=window.hide();}},
+                        _=>request_exit_confirmation(&handle),
+                    }
+                });
+            }
         },
         tauri::RunEvent::ExitRequested{api,..}=>{if !app.state::<CoreState>().exiting.load(Ordering::SeqCst){api.prevent_exit();}},
         _=>{}

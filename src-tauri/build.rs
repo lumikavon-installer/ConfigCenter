@@ -1,4 +1,6 @@
 fn main() {
+    // SQLx embeds migrations at compile time; changes must rebuild the binary.
+    println!("cargo:rerun-if-changed=migrations");
     #[cfg(all(feature = "native-test", not(debug_assertions)))]
     compile_error!("native-test is forbidden in release builds");
     if std::env::var_os("CARGO_FEATURE_NATIVE_TEST").is_none(){
@@ -10,8 +12,8 @@ fn main() {
         }
     }
     let commands: &'static [&'static str] = if std::env::var_os("CARGO_FEATURE_NATIVE_TEST").is_some() {
-        &["list_workspaces", "list_configs", "read_config", "create_config", "update_config", "exit_app", "begin_secret_save", "open_devtools", "show_context_menu", "claim_secret_request", "submit_secret_save", "cancel_secret_save", "native_test_report", "native_isolation_report", "native_isolation_status"]
-    } else { &["list_workspaces", "list_configs", "read_config", "create_config", "update_config", "exit_app", "begin_secret_save", "open_devtools", "show_context_menu", "claim_secret_request", "submit_secret_save", "cancel_secret_save"] };
+        &["list_workspaces", "list_configs", "read_config", "create_config", "update_config", "confirm_exit", "cancel_exit_confirmation", "begin_secret_save", "open_devtools", "show_context_menu", "claim_secret_request", "submit_secret_save", "cancel_secret_save", "get_desktop_settings", "update_desktop_settings", "set_lock_password", "unlock_app", "lock_app", "record_activity", "native_test_report", "native_isolation_report", "native_isolation_status"]
+    } else { &["list_workspaces", "list_configs", "read_config", "create_config", "update_config", "confirm_exit", "cancel_exit_confirmation", "begin_secret_save", "open_devtools", "show_context_menu", "claim_secret_request", "submit_secret_save", "cancel_secret_save", "get_desktop_settings", "update_desktop_settings", "set_lock_password", "unlock_app", "lock_app", "record_activity"] };
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(commands)
     )).expect("Tauri build metadata failed");

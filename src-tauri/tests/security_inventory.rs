@@ -8,7 +8,7 @@ fn canary_scanner_detects_each_encoding_and_accepts_clean_output(){
     for variant in variants{let mut output=b"prefix".to_vec();output.extend(variant);output.extend(b"suffix");assert!(evidence::contains_private(&output,&canary));}
     assert!(!evidence::contains_private(br#"{"body":"reference only"}"#,&canary));
 }
-const MAIN:[&str;9]=["list_workspaces","list_configs","read_config","create_config","update_config","exit_app","begin_secret_save","open_devtools","show_context_menu"];
+const MAIN:[&str;16]=["list_workspaces","list_configs","read_config","create_config","update_config","confirm_exit","cancel_exit_confirmation","begin_secret_save","open_devtools","show_context_menu","get_desktop_settings","update_desktop_settings","set_lock_password","unlock_app","lock_app","record_activity"];
 const PRIVATE:[&str;3]=["claim_secret_request","submit_secret_save","cancel_secret_save"];
 fn quoted(text:&str)->BTreeSet<String>{text.split('"').enumerate().filter(|(i,_)|i%2==1).map(|(_,s)|s.to_owned()).collect()}
 #[test]
@@ -32,5 +32,5 @@ fn test_drivers_are_compile_gated_and_fixture_is_not_a_default_binary(){
     assert!(manifest.contains("default = [\"custom-protocol\"]"));
     assert!(include_str!("../src/lib.rs").contains("compile_error!(\"native-test controls must never be compiled into release artifacts\")"));
     assert!(!include_str!("../capabilities/main.json").contains("native-test"));assert!(!include_str!("../capabilities/secret-entry.json").contains("native-test"));
-    let source=include_str!("../src/lib.rs");assert_eq!(source.matches(".emit(").count(),1);assert!(source.contains(".emit(\"configcenter:close-requested\",())"),"the sole event exit has a constant unit payload");
+    let source=include_str!("../src/lib.rs");assert_eq!(source.matches(".emit(").count(),2);assert!(source.contains(".emit(\"configcenter:close-requested\",())"),"close request uses a constant unit payload");assert!(source.contains(".emit(\"configcenter:locked\",())"),"lock notification uses a constant unit payload");
 }

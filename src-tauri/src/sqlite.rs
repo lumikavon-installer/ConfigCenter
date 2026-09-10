@@ -29,6 +29,8 @@ fn db_error(error:sqlx::Error)->SafeError {
     SafeError::new("DISK_WRITE_FAILED")
 }
 pub struct SqliteRepository { pool:SqlitePool, pub dataset_id:String,nonce_source:std::sync::Arc<dyn crate::crypto::NonceSource> }
+#[derive(Clone)]
+pub(crate) struct StoredDesktopSettings {pub close_to_tray:bool,pub idle_timeout_seconds:u32,pub password_verifier:Option<String>}
 pub(crate) struct StoredKeyset {pub id:String,pub nonce:[u8;12],pub wrapped:Vec<u8>}
 pub(crate) struct StoredField {pub workspace:String,pub config:String,pub path:String,pub keyset:String,pub generation:u64,pub nonce:[u8;12],pub ciphertext:Vec<u8>}
 // Environment-controlled fault seams exist only in explicitly built test binaries.
@@ -62,6 +64,7 @@ impl SqliteRepository {
         }).transpose()
     }
     pub(crate) async fn check_declarations(&self,request:&SaveRequest,fields:&[String])->Result<(),SafeError>{
+        if request.format!="json"{return Err(SafeError::new("SECRET_BOUNDARY"));}
         let current=self.read(&request.workspace_id,&request.config_id).await?;
         if current.as_ref().map(|v|&v.revision_id)!=request.expected_revision.as_ref(){return Err(SafeError::conflict(request.expected_revision.clone(),current.map(|v|v.revision_id)));}
         let refs=crate::secrets::references(&request.body)?;
@@ -115,10 +118,10 @@ impl SqliteRepository {
         sqlx::query("SELECT id,name FROM workspaces ORDER BY name COLLATE BINARY").fetch_all(&self.pool).await.map_err(db_error)?.into_iter().map(|r|Ok(Workspace{id:r.try_get("id").map_err(db_error)?,name:r.try_get("name").map_err(db_error)?})).collect()
     }
     pub async fn list_configs(&self,space:&str)->Result<Vec<ConfigView>,SafeError>{
-        sqlx::query("SELECT c.dataset_id,c.workspace_id,c.id AS config_id,c.name,c.format,r.body,r.id AS revision_id,r.parent_revision_id,r.body_hash,c.created_at FROM configs c JOIN config_revisions r ON r.id=c.current_revision_id WHERE c.workspace_id=? ORDER BY c.name COLLATE BINARY").bind(space).fetch_all(&self.pool).await.map_err(db_error)?.iter().map(view).collect()
+        sqlx::query("SELECT c.dataset_id,c.workspace_id,c.id AS config_id,c.name,c.content_format AS format,r.body,r.id AS revision_id,r.parent_revision_id,r.body_hash,c.created_at FROM configs c JOIN config_revisions r ON r.id=c.current_revision_id WHERE c.workspace_id=? ORDER BY c.name COLLATE BINARY").bind(space).fetch_all(&self.pool).await.map_err(db_error)?.iter().map(view).collect()
     }
     pub async fn read(&self,space:&str,id:&str)->Result<Option<ConfigView>,SafeError>{
-        sqlx::query("SELECT c.dataset_id,c.workspace_id,c.id AS config_id,c.name,c.format,r.body,r.id AS revision_id,r.parent_revision_id,r.body_hash,c.created_at FROM configs c JOIN config_revisions r ON r.id=c.current_revision_id WHERE c.workspace_id=? AND c.id=?").bind(space).bind(id).fetch_optional(&self.pool).await.map_err(db_error)?.as_ref().map(view).transpose()
+        sqlx::query("SELECT c.dataset_id,c.workspace_id,c.id AS config_id,c.name,c.content_format AS format,r.body,r.id AS revision_id,r.parent_revision_id,r.body_hash,c.created_at FROM configs c JOIN config_revisions r ON r.id=c.current_revision_id WHERE c.workspace_id=? AND c.id=?").bind(space).bind(id).fetch_optional(&self.pool).await.map_err(db_error)?.as_ref().map(view).transpose()
     }
     pub async fn create(&self,request:SaveRequest)->Result<ConfigView,SafeError>{
         self.save_checked(request,false).await
@@ -143,9 +146,9 @@ impl SqliteRepository {
         let mut validity=if let Some(prepared)=&prepared{Some(prepared.validity.lock().await)}else{None};
         let result=async {
         if prepared.is_none(){
-            let proposed=crate::secrets::references(&request.body)?;
-            let old:Option<String>=sqlx::query_scalar("SELECT r.body FROM config_revisions r JOIN configs c ON c.current_revision_id=r.id WHERE c.id=? AND c.workspace_id=? AND c.dataset_id=?").bind(&request.config_id).bind(&request.workspace_id).bind(&self.dataset_id).fetch_optional(&mut *tx).await.map_err(db_error)?;
-            let previous=old.as_deref().map(crate::secrets::references).transpose()?.unwrap_or_default();
+            let proposed=if request.format=="json"{crate::secrets::references(&request.body)?}else{std::collections::HashMap::new()};
+            let old=sqlx::query("SELECT c.content_format,r.body FROM config_revisions r JOIN configs c ON c.current_revision_id=r.id WHERE c.id=? AND c.workspace_id=? AND c.dataset_id=?").bind(&request.config_id).bind(&request.workspace_id).bind(&self.dataset_id).fetch_optional(&mut *tx).await.map_err(db_error)?;
+            let previous=match old {Some(row) if row.try_get::<String,_>("content_format").map_err(db_error)?=="json"=>crate::secrets::references(&row.try_get::<String,_>("body").map_err(db_error)?)?,_=>std::collections::HashMap::new()};
             if proposed!=previous{return Err(SafeError::new("SECRET_BOUNDARY"));}
         }
         if let (Some(prepared),Some(validity))=(&prepared,&mut validity){
@@ -166,10 +169,10 @@ impl SqliteRepository {
         let parent=if update {
             let current:Option<String>=sqlx::query_scalar("SELECT current_revision_id FROM configs WHERE id=? AND workspace_id=? AND dataset_id=?").bind(&request.config_id).bind(&request.workspace_id).bind(&self.dataset_id).fetch_optional(&mut *tx).await.map_err(db_error)?;
             if current.is_none()||current!=request.expected_revision{return Err(SafeError::conflict(request.expected_revision.clone(),current));}
-            let changed=sqlx::query("UPDATE configs SET name=?,current_revision_id=? WHERE id=? AND workspace_id=? AND current_revision_id=?").bind(&request.name).bind(&revision).bind(&request.config_id).bind(&request.workspace_id).bind(&current).execute(&mut *tx).await.map_err(db_error)?;
+            let changed=sqlx::query("UPDATE configs SET name=?,content_format=?,current_revision_id=? WHERE id=? AND workspace_id=? AND current_revision_id=?").bind(&request.name).bind(&request.format).bind(&revision).bind(&request.config_id).bind(&request.workspace_id).bind(&current).execute(&mut *tx).await.map_err(db_error)?;
             if changed.rows_affected()!=1{return Err(SafeError::new("REVISION_CONFLICT"));}current
         }else{
-            sqlx::query("INSERT INTO configs(id,dataset_id,workspace_id,name,format,current_revision_id) VALUES(?,?,?,?,'json',?)").bind(&request.config_id).bind(&self.dataset_id).bind(&request.workspace_id).bind(&request.name).bind(&revision).execute(&mut *tx).await.map_err(db_error)?;None
+            sqlx::query("INSERT INTO configs(id,dataset_id,workspace_id,name,format,content_format,current_revision_id) VALUES(?,?,?,?,'json',?,?)").bind(&request.config_id).bind(&self.dataset_id).bind(&request.workspace_id).bind(&request.name).bind(&request.format).bind(&revision).execute(&mut *tx).await.map_err(db_error)?;None
         };
         fault_point("after_config").await?;
         if let Some(prepared)=&prepared {
@@ -208,8 +211,36 @@ impl SqliteRepository {
         if count!=1{return Err(SafeError::new("STORAGE_CORRUPT"));}Ok(())
     }
     pub async fn connection_evidence(&self)->Result<ConnectionEvidence,SafeError>{let mut connection=self.pool.acquire().await.map_err(db_error)?;inspect(&mut connection).await.map_err(db_error)}
+    pub(crate) async fn desktop_settings(&self)->Result<StoredDesktopSettings,SafeError>{
+        let row=sqlx::query("SELECT close_to_tray,idle_timeout_seconds,password_verifier FROM desktop_settings WHERE singleton=1").fetch_one(&self.pool).await.map_err(db_error)?;
+        let timeout:i64=row.try_get("idle_timeout_seconds").map_err(db_error)?;
+        Ok(StoredDesktopSettings{close_to_tray:row.try_get::<i64,_>("close_to_tray").map_err(db_error)?!=0,idle_timeout_seconds:timeout.try_into().map_err(|_|SafeError::new("STORAGE_CORRUPT"))?,password_verifier:row.try_get("password_verifier").map_err(db_error)?})
+    }
+    pub async fn update_desktop_settings(&self,close_to_tray:bool,idle_timeout_seconds:u32)->Result<(),SafeError>{
+        sqlx::query("UPDATE desktop_settings SET close_to_tray=?,idle_timeout_seconds=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE singleton=1").bind(close_to_tray as i64).bind(i64::from(idle_timeout_seconds)).execute(&self.pool).await.map_err(db_error)?;Ok(())
+    }
+    pub async fn update_password_verifier(&self,verifier:String)->Result<(),SafeError>{
+        sqlx::query("UPDATE desktop_settings SET password_verifier=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE singleton=1").bind(verifier).execute(&self.pool).await.map_err(db_error)?;Ok(())
+    }
     pub async fn close(&self){self.pool.close().await;}
 }
 fn view(row:&SqliteRow)->Result<ConfigView,SafeError>{
     Ok(ConfigView{dataset_id:row.try_get("dataset_id").map_err(db_error)?,workspace_id:row.try_get("workspace_id").map_err(db_error)?,config_id:row.try_get("config_id").map_err(db_error)?,name:row.try_get("name").map_err(db_error)?,format:row.try_get("format").map_err(db_error)?,body:row.try_get("body").map_err(db_error)?,revision_id:row.try_get("revision_id").map_err(db_error)?,parent_revision_id:row.try_get("parent_revision_id").map_err(db_error)?,body_hash:row.try_get("body_hash").map_err(db_error)?,created_at:row.try_get("created_at").map_err(db_error)?})
+}
+
+#[cfg(test)]
+mod format_tests {
+    use super::*;
+    use crate::application::ConfigService;
+
+    #[tokio::test]
+    async fn yaml_format_is_persisted_through_the_additive_schema() {
+        let directory=std::env::temp_dir().join(format!("configcenter-yaml-{}",new_id().unwrap()));
+        let path=directory.join("store.sqlite");let service=ConfigService::open(&path).await.unwrap();
+        let workspace=service.list_workspaces().await.unwrap().remove(0);
+        let request=SaveRequest{workspace_id:workspace.id.clone(),config_id:new_id().unwrap(),name:"yaml".into(),format:"yaml".into(),body:"service:\n  port: 8080\n".into(),expected_revision:None,correlation_id:new_id().unwrap()};
+        let saved=service.create_config(request).await.unwrap();assert_eq!(saved.format,"yaml");
+        let reopened=service.read_config(&workspace.id,&saved.config_id).await.unwrap().unwrap();assert_eq!(reopened.format,"yaml");
+        service.close().await;std::fs::remove_dir_all(directory).unwrap();
+    }
 }

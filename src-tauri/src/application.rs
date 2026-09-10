@@ -10,6 +10,8 @@ enum WriteCommand {
     Reserve(crate::crypto::NonceDomain,Instant,oneshot::Sender<Result<crate::crypto::ReservedNonce,SafeError>>),
     Claim(OperationKey,Instant,oneshot::Sender<Result<(),SafeError>>),
     Save(SaveRequest,bool,Instant,oneshot::Sender<Result<ConfigView,SafeError>>),
+    DesktopSettings(bool,u32,Instant,oneshot::Sender<Result<(),SafeError>>),
+    PasswordVerifier(String,Instant,oneshot::Sender<Result<(),SafeError>>),
     Shutdown(oneshot::Sender<()>)
 }
 #[derive(Clone)]
@@ -43,6 +45,12 @@ impl ConfigService {
                     WriteCommand::Save(request,update,deadline,response)=>{
                         let result=if Instant::now()>deadline {Err(SafeError::new("DB_BUSY"))}else{writer.save_checked(request,update).await};
                         let _=response.send(result);
+                    },
+                    WriteCommand::DesktopSettings(close_to_tray,timeout,deadline,response)=>{
+                        let result=if Instant::now()>deadline{Err(SafeError::new("DB_BUSY"))}else{writer.update_desktop_settings(close_to_tray,timeout).await};let _=response.send(result);
+                    },
+                    WriteCommand::PasswordVerifier(verifier,deadline,response)=>{
+                        let result=if Instant::now()>deadline{Err(SafeError::new("DB_BUSY"))}else{writer.update_password_verifier(verifier).await};let _=response.send(result);
                     },
                     WriteCommand::Shutdown(response)=>{writer.close().await;let _=response.send(());return;}
                 }
@@ -137,6 +145,16 @@ impl ConfigService {
     }
     pub async fn verify_initial_receipt(&self,view:&ConfigView,correlation:&str)->Result<(),SafeError>{self.repository.verify_initial_receipt(view,correlation).await}
     pub async fn connection_evidence(&self)->Result<ConnectionEvidence,SafeError>{self.repository.connection_evidence().await}
+    pub(crate) async fn desktop_settings(&self)->Result<crate::sqlite::StoredDesktopSettings,SafeError>{self.repository.desktop_settings().await}
+    pub async fn update_desktop_settings(&self,close_to_tray:bool,timeout:u32)->Result<(),SafeError>{
+        if !(60..=86_400).contains(&timeout){return Err(SafeError::new("VALIDATION_FAILED"));}
+        let deadline=Instant::now()+Duration::from_secs(10);let(response,result)=oneshot::channel();let guard=self.sender.lock().await;let sender=guard.as_ref().ok_or_else(||SafeError::new("CLOSED"))?;
+        tokio::time::timeout_at(tokio::time::Instant::from_std(deadline),sender.send(WriteCommand::DesktopSettings(close_to_tray,timeout,deadline,response))).await.map_err(|_|SafeError::new("DB_BUSY"))?.map_err(|_|SafeError::new("CLOSED"))?;drop(guard);result.await.map_err(|_|SafeError::new("OUTCOME_UNKNOWN"))?
+    }
+    pub async fn update_password_verifier(&self,verifier:String)->Result<(),SafeError>{
+        let deadline=Instant::now()+Duration::from_secs(10);let(response,result)=oneshot::channel();let guard=self.sender.lock().await;let sender=guard.as_ref().ok_or_else(||SafeError::new("CLOSED"))?;
+        tokio::time::timeout_at(tokio::time::Instant::from_std(deadline),sender.send(WriteCommand::PasswordVerifier(verifier,deadline,response))).await.map_err(|_|SafeError::new("DB_BUSY"))?.map_err(|_|SafeError::new("CLOSED"))?;drop(guard);result.await.map_err(|_|SafeError::new("OUTCOME_UNKNOWN"))?
+    }
     pub async fn close(&self){
         let sender=self.sender.lock().await.take();
         if let Some(sender)=sender{let (done,result)=oneshot::channel();let _=sender.send(WriteCommand::Shutdown(done)).await;let _=result.await;}

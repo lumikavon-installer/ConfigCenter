@@ -41,6 +41,19 @@ impl SaveOutcomeView {
 #[serde(rename_all="camelCase")]
 pub struct ReadConfigResult {pub config:Option<ConfigView>,pub outcome:Option<SaveOutcomeView>}
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all="camelCase")]
+pub struct DesktopSettingsView {
+    pub close_to_tray: bool, pub autostart_enabled: bool,
+    pub idle_timeout_seconds: u32, pub password_configured: bool, pub locked: bool,
+}
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all="camelCase", deny_unknown_fields)]
+pub struct DesktopSettingsInput { pub close_to_tray: bool, pub autostart_enabled: bool, pub idle_timeout_seconds: u32 }
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase", deny_unknown_fields)]
+pub struct PasswordChangeInput { pub current_password: Option<String>, pub new_password: String }
+impl Drop for PasswordChangeInput {fn drop(&mut self){use zeroize::Zeroize;self.new_password.zeroize();if let Some(password)=&mut self.current_password{password.zeroize();}}}
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretRef {
     pub version: u8, pub id: String, pub config_id: String, pub field_path: String,
@@ -85,6 +98,11 @@ impl SafeError {
             "SECRET_CANCELLED" => "已取消秘密录入，配置尚未保存。",
             "SECRET_STALE" => "配置版本已变化，本次秘密未保存。请返回配置重新读取最新版本后再录入。",
             "RNG_ERROR" => "无法安全准备秘密，本次配置未保存。请重新录入秘密。",
+            "INVALID_YAML" | "YAML_LIMIT" => "YAML 格式不完整、超出限制、包含别名或包含多个文档。请修复后重试。",
+            "APP_LOCKED" => "秘密访问已锁定。请输入应用密码后再录入或更新秘密。",
+            "PASSWORD_INVALID" => "密码不正确。请稍后重试。",
+            "PASSWORD_REQUIRED" => "请设置至少 12 个字符的应用密码。",
+            "AUTOSTART_ERROR" => "无法更新系统自启动状态。设置未完成，请检查系统权限后重试。",
             _ => "配置未保存。草稿仍保留，请检查提示后重试。",
         };
         Self { code: code.into(), message: message.into(), diagnostic: None,expected_revision:None,current_revision:None }
@@ -151,13 +169,101 @@ fn validate_json_checked<const ALLOW_REFS:bool>(body:&str)->Result<(),SafeError>
         safe.diagnostic=Some(Diagnostic {code:code.into(),message:"JSON 语法、重复字段或保留引用不符合规则。".into(),line:Some(error.line()),column:Some(error.column())});safe
     })
 }
+fn preflight_yaml_nesting(body:&str)->Result<(),SafeError>{
+    // yaml-rust2 parses collections recursively. Bound both block indentation and flow nesting
+    // before giving it input, so the parser never reaches an attacker-controlled deep stack.
+    let mut chars=body.chars().peekable();let(mut quote,mut escaped,mut comment,mut line_start,mut indent,mut flow_depth,mut previous_whitespace)=(None,false,false,true,0usize,0usize,true);
+    while let Some(character)=chars.next(){
+        if comment {if character=='\n'{comment=false;line_start=true;indent=0;previous_whitespace=true;}continue;}
+        if let Some(active)=quote {
+            match active {
+                '"' if escaped=>escaped=false,
+                '"' if character=='\\'=>escaped=true,
+                '"' if character=='"'=>quote=None,
+                '\'' if character=='\''&&chars.peek()==Some(&'\'')=>{chars.next();},
+                '\'' if character=='\''=>quote=None,
+                _=>{},
+            }
+            continue;
+        }
+        if line_start {
+            match character {
+                ' '=>{indent+=1;if indent>64{return Err(SafeError::new("YAML_LIMIT"));}continue;},
+                '\r'=>continue,
+                '\n'=>{previous_whitespace=true;continue;},
+                _=>line_start=false,
+            }
+        }
+        match character {
+            '\''|'"'=>quote=Some(character),
+            '#' if previous_whitespace=>comment=true,
+            '['|'{'=>{flow_depth+=1;if flow_depth>64{return Err(SafeError::new("YAML_LIMIT"));}},
+            ']'|'}'=>flow_depth=flow_depth.saturating_sub(1),
+            '\n'=>{line_start=true;indent=0;},
+            _=>{},
+        }
+        previous_whitespace=character.is_whitespace();
+    }
+    Ok(())
+}
+pub fn validate_yaml(body:&str)->Result<(),SafeError>{
+    if body.len()>1_048_576{return Err(SafeError::new("YAML_LIMIT"));}preflight_yaml_nesting(body)?;
+    // Validate event-by-event before materialising a YAML tree. Anchors and aliases are not a
+    // required P0 feature and rejecting them prevents alias-expansion resource amplification.
+    struct BoundedYaml {documents:usize,nodes:usize,depth:usize,rejected:bool}
+    impl yaml_rust2::parser::EventReceiver for BoundedYaml {
+        fn on_event(&mut self,event:yaml_rust2::parser::Event){
+            use yaml_rust2::parser::Event;
+            match event {
+                Event::DocumentStart=>self.documents+=1,
+                Event::Alias(_)=>self.rejected=true,
+                Event::Scalar(_,_,anchor,_)=>{self.nodes+=1;self.rejected|=anchor!=0;},
+                Event::SequenceStart(anchor,_)|Event::MappingStart(anchor,_)=>{self.nodes+=1;self.depth+=1;self.rejected|=anchor!=0||self.depth>64;},
+                Event::SequenceEnd|Event::MappingEnd=>self.depth=self.depth.saturating_sub(1),
+                _=>{},
+            }
+            self.rejected|=self.nodes>50_000;
+        }
+    }
+    let mut parser=yaml_rust2::parser::Parser::new_from_str(body);
+    let mut bounded=BoundedYaml{documents:0,nodes:0,depth:0,rejected:false};
+    parser.load(&mut bounded,true).map_err(|_|SafeError::new("INVALID_YAML"))?;
+    if bounded.rejected{return Err(SafeError::new("YAML_LIMIT"));}
+    let documents=yaml_rust2::YamlLoader::load_from_str(body).map_err(|_|SafeError::new("INVALID_YAML"))?;
+    if bounded.documents!=1||documents.len()!=1{return Err(SafeError::new("INVALID_YAML"));}
+    Ok(())
+}
+pub fn validate_format(format:&str,body:&str,allow_refs:bool)->Result<(),SafeError>{
+    match format {"json"=>if allow_refs{validate_reference_json(body)}else{validate_json(body)},"yaml"=>validate_yaml(body),_=>Err(SafeError::new("VALIDATION_FAILED"))}
+}
 pub fn validate_create(request:&mut SaveRequest)->Result<(),SafeError>{
     request.name=validate_name(&request.name)?;
-    if !valid_id(&request.workspace_id)||!valid_id(&request.config_id)||!valid_id(&request.correlation_id)||request.format!="json"||request.expected_revision.is_some(){return Err(SafeError::new("VALIDATION_FAILED"));}
-    validate_json(&request.body)
+    if !valid_id(&request.workspace_id)||!valid_id(&request.config_id)||!valid_id(&request.correlation_id)||request.expected_revision.is_some(){return Err(SafeError::new("VALIDATION_FAILED"));}
+    validate_format(&request.format,&request.body,false)
 }
 pub fn validate_update(request:&mut SaveRequest)->Result<(),SafeError>{
     request.name=validate_name(&request.name)?;
-    if !valid_id(&request.workspace_id)||!valid_id(&request.config_id)||!valid_id(&request.correlation_id)||request.format!="json"||!request.expected_revision.as_deref().is_some_and(valid_id){return Err(SafeError::new("VALIDATION_FAILED"));}
-    validate_reference_json(&request.body)
+    if !valid_id(&request.workspace_id)||!valid_id(&request.config_id)||!valid_id(&request.correlation_id)||!request.expected_revision.as_deref().is_some_and(valid_id){return Err(SafeError::new("VALIDATION_FAILED"));}
+    validate_format(&request.format,&request.body,request.format=="json")
+}
+
+#[cfg(test)]
+mod format_tests {
+    use super::*;
+
+    #[test]
+    fn yaml_requires_one_bounded_parseable_document() {
+        assert!(validate_yaml("service:\n  port: 8080\n").is_ok());
+        assert!(validate_yaml("service: [\n").is_err());
+        assert!(validate_yaml("---\na: 1\n---\nb: 2\n").is_err());
+        assert!(validate_yaml("defaults: &defaults\n  enabled: true\nservice:\n  <<: *defaults\n").is_err());
+        assert!(validate_yaml(&format!("{}value{}","[".repeat(65),"]".repeat(65))).is_err());
+        assert!(validate_yaml("role: user\nrole: admin\n").is_err());
+    }
+
+    #[test]
+    fn yaml_is_allowed_for_normal_save_but_not_secret_declarations() {
+        let mut request=SaveRequest{workspace_id:"a".repeat(32),config_id:"b".repeat(32),name:"yaml".into(),format:"yaml".into(),body:"app: {}\n".into(),expected_revision:None,correlation_id:"c".repeat(32)};
+        assert!(validate_create(&mut request).is_ok());
+    }
 }

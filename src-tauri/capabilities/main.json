@@ -3,5 +3,5 @@
   "description": "Only ordinary local configuration use cases for the owned main WebView.",
   "windows": ["main"],
   "webviews": ["main"],
-  "permissions": ["allow-list-workspaces", "allow-list-configs", "allow-read-config", "allow-create-config", "allow-update-config", "allow-exit-app", "allow-begin-secret-save", "allow-open-devtools", "allow-show-context-menu", "core:event:allow-listen", "core:event:allow-unlisten"]
+  "permissions": ["allow-list-workspaces", "allow-list-configs", "allow-read-config", "allow-create-config", "allow-update-config", "allow-confirm-exit", "allow-cancel-exit-confirmation", "allow-begin-secret-save", "allow-open-devtools", "allow-show-context-menu", "allow-get-desktop-settings", "allow-update-desktop-settings", "allow-set-lock-password", "allow-unlock-app", "allow-lock-app", "allow-record-activity", "core:event:allow-listen", "core:event:allow-unlisten"]
 }

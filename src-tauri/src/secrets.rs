@@ -3,7 +3,7 @@ use crate::{application::ConfigService,crypto::*,domain::*,vault::{RootProvision
 use serde::{Deserialize,Serialize};
 use serde_json::Value;
 use std::{collections::{HashMap,HashSet},sync::{Arc,atomic::{AtomicU64,Ordering}},time::{Duration,Instant}};
-use tokio::sync::{Mutex,Semaphore};
+use tokio::sync::{Mutex,OwnedRwLockReadGuard,RwLock,Semaphore};
 use zeroize::Zeroize;
 
 fn boundary()->SafeError{SafeError::new("SECRET_BOUNDARY")}
@@ -46,7 +46,7 @@ mod lifecycle_tests {
             tokio::task::spawn_blocking(move||notice.recv_timeout(Duration::from_secs(10)).unwrap()).await.unwrap();
             match race {
                 "cancel"=>secrets.cancel(&handle,1).await.unwrap(),
-                "epoch"=>{secrets.epoch.fetch_add(1,Ordering::SeqCst);},
+                "epoch"=>{secrets.invalidate_all().await;},
                 _=>{let sessions=secrets.sessions.lock().await;let session=sessions.get(&handle).unwrap();session.validity.lock().await.created=Instant::now()-Duration::from_secs(301);},
             }
             release.send(()).unwrap();let result=task.await.unwrap();assert!(matches!(result,Err(error) if error.code=="SECRET_STALE"));
@@ -58,7 +58,7 @@ mod lifecycle_tests {
         }
     }
     #[tokio::test(flavor="multi_thread",worker_threads=4)]
-    async fn queued_secret_commit_rechecks_cancel_epoch_and_expiry_after_real_sqlite_lock(){
+    async fn queued_secret_commit_rejects_cancel_and_expiry_and_serializes_lock_invalidation(){
         for race in ["cancel","epoch","expiry"]{
             let directory=std::env::temp_dir().join(format!("configcenter-queued-secret-{}",new_id().unwrap()));let path=directory.join("store.sqlite");
             let core=ConfigService::open(&path).await.unwrap();let barrier=Arc::new(PreparedBarrier{ready:tokio::sync::Notify::new(),release:tokio::sync::Notify::new()});
@@ -69,10 +69,23 @@ mod lifecycle_tests {
             barrier.ready.notified().await;
             let db=sqlx::SqlitePool::connect(&format!("sqlite:{}",path.display())).await.unwrap();let mut lock=db.acquire().await.unwrap();sqlx::query("BEGIN IMMEDIATE").execute(&mut *lock).await.unwrap();
             barrier.release.notify_one();tokio::time::sleep(Duration::from_millis(100)).await;assert!(!task.is_finished());
-            match race{"cancel"=>secrets.cancel(&handle,1).await.unwrap(),"epoch"=>{secrets.epoch.fetch_add(1,Ordering::SeqCst);},_=>{let sessions=secrets.sessions.lock().await;sessions.get(&handle).unwrap().validity.lock().await.created=Instant::now()-Duration::from_secs(301);}}
+            let invalidation=match race{
+                "cancel"=>{secrets.cancel(&handle,1).await.unwrap();None},
+                "epoch"=>{let owned=secrets.clone();let task=tokio::spawn(async move{owned.invalidate_all().await;});tokio::task::yield_now().await;assert!(!task.is_finished());Some(task)},
+                _=>{let sessions=secrets.sessions.lock().await;sessions.get(&handle).unwrap().validity.lock().await.created=Instant::now()-Duration::from_secs(301);None}
+            };
             sqlx::query("ROLLBACK").execute(&mut *lock).await.unwrap();drop(lock);
-            assert!(matches!(task.await.unwrap(),Err(error) if error.code=="SECRET_STALE"));assert!(core.read_config(&request.workspace_id,&request.config_id).await.unwrap().is_none());
-            assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM keysets").fetch_one(&db).await.unwrap(),0);
+            if let Some(task)=invalidation{task.await.unwrap();}
+            let result=task.await.unwrap();
+            if race=="epoch" {
+                // Invalidation observed a commit already admitted by its shared permit, so it
+                // waits for the atomic write rather than reporting APP_LOCKED before it lands.
+                assert!(result.is_ok());assert!(core.read_config(&request.workspace_id,&request.config_id).await.unwrap().is_some());
+                assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM keysets").fetch_one(&db).await.unwrap(),1);
+            }else{
+                assert!(matches!(result,Err(error) if error.code=="SECRET_STALE"));assert!(core.read_config(&request.workspace_id,&request.config_id).await.unwrap().is_none());
+                assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM keysets").fetch_one(&db).await.unwrap(),0);
+            }
             assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM crypto_nonce_reservations").fetch_one(&db).await.unwrap(),2);
             db.close().await;core.close().await;std::fs::remove_dir_all(directory).unwrap();
         }
@@ -141,11 +154,11 @@ pub(crate) enum RequestStatus{Open,Preparing,Committing,Cancelled,Finished}
 pub(crate) struct Validity {pub status:RequestStatus,pub created:Instant,pub epoch:u64}
 pub(crate) struct Session {request:SaveRequest,fields:Vec<String>,owner:u64,claimed:bool,validity:Arc<Mutex<Validity>>}
 pub(crate) struct PreparedField {pub reference:SecretRef,pub envelope:AeadEnvelope}
-pub(crate) struct PreparedSecrets {pub keyset:String,pub wrap:Option<AeadEnvelope>,pub fields:Vec<PreparedField>,pub validity:Arc<Mutex<Validity>>,pub epoch:Arc<AtomicU64>}
+pub(crate) struct PreparedSecrets {pub keyset:String,pub wrap:Option<AeadEnvelope>,pub fields:Vec<PreparedField>,pub validity:Arc<Mutex<Validity>>,pub epoch:Arc<AtomicU64>,_commit_permit:OwnedRwLockReadGuard<()>}
 #[cfg(test)]
 struct PreparedBarrier{ready:tokio::sync::Notify,release:tokio::sync::Notify}
 #[derive(Clone)]
-pub struct SecretRequestService {core:ConfigService,root:Arc<RootProvisioner>,sessions:Arc<Mutex<HashMap<String,Session>>>,epoch:Arc<AtomicU64>,budget:Arc<Semaphore>,#[cfg(test)] before_enqueue:Option<Arc<PreparedBarrier>>}
+pub struct SecretRequestService {core:ConfigService,root:Arc<RootProvisioner>,sessions:Arc<Mutex<HashMap<String,Session>>>,epoch:Arc<AtomicU64>,commit_gate:Arc<RwLock<()>>,budget:Arc<Semaphore>,#[cfg(test)] before_enqueue:Option<Arc<PreparedBarrier>>}
 impl SecretRequestService {
     pub async fn authenticate_stored(&self)->Result<(),SafeError>{
         if !self.core.repository.has_keysets().await?{return Ok(());}
@@ -167,7 +180,7 @@ impl SecretRequestService {
     }
     pub fn new(core:ConfigService,vault:Arc<dyn VaultPort>)->Self{
         let target=format!("xyz.131494.configcenter/{}/root/1",core.dataset_id());
-        Self{core,root:Arc::new(RootProvisioner::new(vault,target)),sessions:Arc::new(Mutex::new(HashMap::new())),epoch:Arc::new(AtomicU64::new(1)),budget:Arc::new(Semaphore::new(8*1024*1024)),#[cfg(test)] before_enqueue:None}
+        Self{core,root:Arc::new(RootProvisioner::new(vault,target)),sessions:Arc::new(Mutex::new(HashMap::new())),epoch:Arc::new(AtomicU64::new(1)),commit_gate:Arc::new(RwLock::new(())),budget:Arc::new(Semaphore::new(8*1024*1024)),#[cfg(test)] before_enqueue:None}
     }
     pub async fn begin(&self,mut declaration:Declaration,owner:u64)->Result<String,SafeError>{
         let request=&mut declaration.request;
@@ -192,6 +205,11 @@ impl SecretRequestService {
         let mut validity=session.validity.lock().await;
         if matches!(validity.status,RequestStatus::Committing|RequestStatus::Finished){return Err(SafeError::new("OUTCOME_UNKNOWN"));}
         validity.status=RequestStatus::Cancelled;drop(validity);sessions.remove(handle);Ok(())
+    }
+    pub async fn invalidate_all(&self){
+        let _exclusive=self.commit_gate.write().await;
+        self.epoch.fetch_add(1,Ordering::SeqCst);
+        self.sessions.lock().await.clear();
     }
     pub async fn submit(&self,input:PrivateInput,owner:u64)->Result<ConfigView,SafeError>{
         let owned=self.clone();
@@ -242,7 +260,11 @@ impl SecretRequestService {
             }
             let mut final_request=request.clone();final_request.body=serde_json::to_string(&tree).map_err(|_|boundary())?;
             validate_reference_json(&final_request.body)?;
-            let prepared=PreparedSecrets{keyset,wrap,fields:prepared,validity:validity.clone(),epoch:self.epoch.clone()};
+            // Once this permit is acquired, invalidation takes the exclusive side and cannot
+            // report the app locked until the final validity check and SQLite commit complete.
+            let _commit_permit=self.commit_gate.clone().read_owned().await;
+            {let guard=validity.lock().await;if guard.status!=RequestStatus::Preparing||guard.created.elapsed()>=Duration::from_secs(300)||guard.epoch!=self.epoch.load(Ordering::SeqCst){return Err(SafeError::new("SECRET_STALE"));}}
+            let prepared=PreparedSecrets{keyset,wrap,fields:prepared,validity:validity.clone(),epoch:self.epoch.clone(),_commit_permit};
             #[cfg(test)]
             if let Some(barrier)=&self.before_enqueue{barrier.ready.notify_one();barrier.release.notified().await;}
             match self.core.save_secrets(final_request,prepared).await {
