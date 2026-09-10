@@ -9,16 +9,16 @@ v1 对应 docs P0；所有需求尚待实现和验证。Windows/单用户/格式
 
 ### 基础保存
 
-- [ ] **CORE-01**: 用户可在空间内创建唯一名称的 JSON 配置，并在重启后读到同一对象和正文。
-- [ ] **CORE-02**: 用户保存配置时，正文、不可变修订、父修订、内容哈希和脱敏审计在同一事务提交；失败或进程崩溃只保留全部旧状态或全部新状态。
-- [ ] **CORE-03**: 用户在两个客户端同时编辑同一配置时，过期 expected revision 在事务内被拒绝，并显示冲突而不覆盖。
-- [ ] **CORE-04**: 用户可在真实 Tauri WebView2 中离线使用 Monaco JSON 编辑、错误定位和保存；未授权 webview 无法调用高权限命令。
+- [x] **CORE-01**: 用户可在空间内创建唯一名称的 JSON 配置，并在重启后读到同一对象和正文。
+- [x] **CORE-02**: 用户保存配置时，正文、不可变修订、父修订、内容哈希和脱敏审计在同一事务提交；失败或进程崩溃只保留全部旧状态或全部新状态。
+- [x] **CORE-03**: 用户在两个客户端同时编辑同一配置时，过期 expected revision 在事务内被拒绝，并显示冲突而不覆盖。
+- [x] **CORE-04**: 用户可在真实 Tauri WebView2 中离线使用 Monaco JSON 编辑、错误定位和保存；未授权 webview 无法调用高权限命令。
 
 ### 秘密边界
 
-- [ ] **SAFE-01**: 用户可在字段首次持久化前声明秘密并通过独立可信桌面对话框录入；编辑器与不可变历史仅含 SecretRef，历史明文字段提升默认拒绝。
-- [ ] **SAFE-02**: 用户的根密钥由 Windows 用户范围 OS vault 保护，workspace DEK 被包裹后存库，秘密采用随机 nonce 与绑定上下文 AAD 的 AEAD。
-- [ ] **SAFE-03**: 用户遇到 vault locked/unavailable/denied/cancelled 或密文认证失败时得到明确错误，无明文降级或部分明文输出。
+- [x] **SAFE-01**: 用户可在字段首次持久化前声明秘密并通过独立可信桌面对话框录入；编辑器与不可变历史仅含 SecretRef，历史明文字段提升默认拒绝。
+- [x] **SAFE-02**: 用户的根密钥由 Windows 用户范围 OS vault 保护，workspace DEK 被包裹后存库，秘密采用随机 nonce 与绑定上下文 AAD 的 AEAD。
+- [x] **SAFE-03**: 用户遇到 vault locked/unavailable/denied/cancelled 或密文认证失败时得到明确错误，无明文降级或部分明文输出。
 - [ ] **SAFE-04**: 用户在手动锁定、系统锁屏、睡眠或空闲超时后清除解密缓存；非秘密配置仍可查看与编辑。
 - [ ] **SAFE-05**: 用户可替换秘密并增加 generation；旧引用不能跨配置解析，正文恢复只指向当前秘密 generation。
 - [ ] **SAFE-06**: 用户可执行根密钥轮换，每个崩溃点至少保留一把可恢复 key；保留备份重包裹验证或明确作废后才删除旧 key。
@@ -130,10 +130,10 @@ v1 对应 docs P0；所有需求尚待实现和验证。Windows/单用户/格式
 
 | Requirement | Phase | Status |
 |---|---|---|
-| CORE-01 | Phase 1 | Pending |
-| CORE-02 | Phase 1 | Pending |
-| CORE-03 | Phase 1 | Pending |
-| CORE-04 | Phase 1 | Pending |
+| CORE-01 | Phase 1 | Complete |
+| CORE-02 | Phase 1 | Complete |
+| CORE-03 | Phase 1 | Complete |
+| CORE-04 | Phase 1 | Complete |
 | DESK-01 | Phase 4 | Pending |
 | DESK-02 | Phase 4 | Pending |
 | DESK-03 | Phase 4 | Pending |
@@ -176,13 +176,13 @@ v1 对应 docs P0；所有需求尚待实现和验证。Windows/单用户/格式
 | REST-06 | Phase 5 | Pending |
 | REST-07 | Phase 5 | Pending |
 | REST-08 | Phase 5 | Pending |
-| SAFE-01 | Phase 1 | Pending |
-| SAFE-02 | Phase 1 | Pending |
-| SAFE-03 | Phase 1 | Pending |
+| SAFE-01 | Phase 1 | Complete |
+| SAFE-02 | Phase 1 | Complete |
+| SAFE-03 | Phase 1 | Complete |
 | SAFE-04 | Phase 2 | Pending |
 | SAFE-05 | Phase 2 | Pending |
 | SAFE-06 | Phase 3 | Pending |
 | SAFE-07 | Phase 7 | Pending |
 
 ---
-*Last updated: 2026-09-07 after source-based requirements extraction*
+*Last updated: 2026-09-10 after Phase 1 verification*

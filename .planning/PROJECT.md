@@ -12,14 +12,16 @@
 
 ### Validated
 
-暂无生产能力已验证；docs/prototype 是演示原型，不代表 Tauri、数据库、加密或桌面集成已实现。
+- Phase 1 — CORE-01/02/03/04：真实 Windows 默认构建已记录离线 JSON 编辑、唯一创建、原子修订、重启读取与并发冲突证据。
+- Phase 1 — SAFE-01/02/03：可信秘密录入、SecretRef-only 历史、Windows 用户范围 vault、AEAD 绑定和失败关闭证据已通过最终验证。
+- Phase 1 的 41 条人工观察、18 条响应式测量和 6 条对比度测量已记录；自动证据与最终门禁均通过。证据边界仍不包含安装签名、性能、REST 或 MCP。
 
 ### Active
 
 - [ ] 配置空间、唯一名称、标签、收藏、最近使用、搜索、归档及回收站。
-- [ ] 本地离线 Monaco 五种格式编辑、校验、JSON Schema、未保存保护。
-- [ ] 不可变修订、diff、恢复为新版本、事务内乐观并发与审计。
-- [ ] OS 根密钥、workspace DEK、秘密预声明、可信桌面录入、锁定与可恢复轮换。
+- [ ] 本地离线 Monaco 五种格式编辑、校验、JSON Schema、未保存保护（Phase 1 已验证 JSON 基础路径）。
+- [ ] 修订 diff、恢复为新版本及跨阶段的完整历史工作流（Phase 1 已验证原子修订、审计与乐观并发）。
+- [ ] 秘密锁定、缓存生命周期、替换 generation 与可恢复根密钥轮换（Phase 1 已验证预声明、可信录入、用户范围 vault 与 AEAD）。
 - [ ] 导入预检与冲突预览、单事务提交、普通导出、便携加密导出、本机备份恢复。
 - [ ] 托盘、默认关闭的静默自启、单实例、真实系统状态回读。
 - [ ] 默认关闭的回环 REST、agent-safe OpenAPI、MCP stdio 与项目 Skill。
@@ -59,10 +61,11 @@
 | dotenv 合并能力存在冲突 | README/PRD 限结构化格式，07 表允许按 key；实现前决定，暂以禁用 merge 的窄边界规划 | Open decision before import phase |
 | MCP 2026-07-28 与 rmcp 兼容性需官方核验 | docs/06 指定协议；不能把文档日期当作 SDK 支持证据 | Research gate before MCP phase |
 | 完成初始化与 Phase 1 规划后停止自动推进 | 本轮显式请求为 new-project 与 plan-phase，执行需进入 execute-phase | Scope |
+| Phase 1 使用当前默认 Windows 构建作为人工验收身份 | 41 条观察、测量矩阵和最终证据验证绑定同一 production SHA；安装、签名和性能另行验收 | Validated evidence |
 
 ## Evolution
 
 每个阶段转换时检查失效需求、将已交付且验证的能力移入 Validated、追加新需求与决策，并核对产品定义。每个里程碑结束时完整复查 Core Value、范围、假设与当前交付证据。
 
 ---
-*Last updated: 2026-09-07 after initialization from docs*
+*Last updated: 2026-09-10 after Phase 1 verification*

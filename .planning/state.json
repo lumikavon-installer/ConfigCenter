@@ -6,7 +6,7 @@
     {
       "number": "1",
       "name": "安全保存与重启读取",
-      "status": "in_progress"
+      "status": "complete"
     },
     {
       "number": "2",
@@ -41,8 +41,8 @@
   ],
   "next": {
     "command": "/gsd:progress --next",
-    "label": "Advance to the next step",
-    "reason": "Phase 1 of 7 · executing"
+    "label": "Advance to the next step (plan phase 2)",
+    "reason": "Phase 2 of 7 — needs a plan"
   },
-  "updated_at": "2026-09-09T09:31:00.000Z"
+  "updated_at": "2026-09-10T03:02:20.135Z"
 }

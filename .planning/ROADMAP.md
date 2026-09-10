@@ -10,7 +10,7 @@ v1.0 MVP 保留全部 53 条 P0 需求：先交付真实 Windows/Tauri 上安全
 
 **Phase Numbering:** 整数为计划阶段；小数仅供后续紧急插入。采用 sequential，按 1 → 2 → 3 → 4 → 5 → 6 → 7 执行。
 
-- [ ] **Phase 1: 安全保存与重启读取** - 离线 JSON、独立秘密录入、原子修订及冲突保护。
+- [x] **Phase 1: 安全保存与重启读取** - 离线 JSON、独立秘密录入、原子修订及冲突保护。 (completed 2026-09-09)
 - [ ] **Phase 2: 日常配置库与编辑历史** - 五格式、组织检索、回收站、修订恢复与秘密会话。
 - [ ] **Phase 3: 可恢复的数据与密钥迁移** - 预检导入、两类导出、本机恢复和可恢复轮换。
 - [ ] **Phase 4: Windows 桌面常驻与健康状态** - 托盘、静默自启、单实例和真实状态回读。
@@ -34,7 +34,7 @@ v1.0 MVP 保留全部 53 条 P0 需求：先交付真实 Windows/Tauri 上安全
   4. 用户保存成功时正文、不可变修订、父修订、hash 和脱敏审计一致；故障注入及进程崩溃重启后只能观察到全部旧状态或全部新状态。
   5. 两个客户端基于同一修订修改时仅有效提交成功，过期 expected revision 在事务内被拒绝并显示冲突，已提交正文不被覆盖。
 
-**Plans**: 4 executable plans（11 tasks，4 sequential waves；实施与自动证据已执行，真实人工验收按用户决定延期）
+**Plans**: 4 executable plans（11 tasks，4 sequential waves；实施、自动证据和真实人工验收均已完成）
 **UI hint**: yes
 
 Plans:
@@ -52,7 +52,7 @@ Plans:
 
 **Wave 4** *(blocked on Wave 3 completion)*
 
-- [ ] 01-04-PLAN.md: 原生权限/秘密出口证据、真实离线 Windows 与跨用户 vault 验收（自动部分完成；人工部分按用户决定延期）。
+- [x] 01-04-PLAN.md: 原生权限/秘密出口证据、真实离线 Windows 与跨用户 vault 验收（自动与人工部分均完成）。
 
 **Scope boundary**: 只完成 JSON 与最小空间/配置选择、保存、错误/冲突反馈；不提前承担完整配置库、五格式、diff、轮换、导入或代理端点。单实例所有权和真正退出只建立核心骨架，完整 DESK 验收归 Phase 4。SAFE-07、QUAL-02、QUAL-06 从本阶段起约束每个实现与负向检查，跨全部入口/出口的完整需求验收归 Phase 7，不在本阶段标记部分 Complete。
 **Planning gates**: 明确 Windows vault 后端及可信窗口权限；锁定可解析构建的工具链和依赖，真实连接回读 SQLite 引擎/编译信息及 WAL/FULL/foreign_keys/busy_timeout；在真实 WebView2/CSP 下检验本地 workers。保存成功不能由内存库、浏览器原型或仅构建替代。
@@ -182,7 +182,7 @@ SAFE-07、QUAL-02、QUAL-06 是从 Phase 1 起持续执行的实现约束，在 
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. 安全保存与重启读取 | 3/4 | In Progress|  |
+| 1. 安全保存与重启读取 | 4/4 | Complete    | 2026-09-09 |
 | 2. 日常配置库与编辑历史 | 0/TBD | Not started | - |
 | 3. 可恢复的数据与密钥迁移 | 0/TBD | Not started | - |
 | 4. Windows 桌面常驻与健康状态 | 0/TBD | Not started | - |
@@ -190,7 +190,7 @@ SAFE-07、QUAL-02、QUAL-06 是从 Phase 1 起持续执行的实现约束，在 
 | 6. MCP stdio 与项目 Skill | 0/TBD | Not started | - |
 | 7. Windows 可安装交付 | 0/TBD | Not started | - |
 
-**Coverage:** 53/53 v1 requirements mapped exactly once; 0 orphaned; 0 duplicated. 0 requirements complete.
+**Coverage:** 53/53 v1 requirements mapped exactly once; 0 orphaned; 0 duplicated. Phase 1 的 7 条需求已完成，其余需求仍待所属阶段验收。
 
 ---
-*Last updated: 2026-09-07 after initial roadmap creation*
+*Last updated: 2026-09-10 after Phase 1 completion*
