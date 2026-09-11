@@ -1,10 +1,10 @@
 use crate::{
     application::ConfigService,
-    domain::{ConfigView, RestInterfaceStatus, SafeError, valid_id},
+    domain::{ConfigView, RestInterfaceStatus, SafeError},
 };
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{Query, State},
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
@@ -156,7 +156,7 @@ impl RestState {
 fn router(state: RestState) -> Router {
     Router::new()
         .route("/api/v1/health/live", get(health_live))
-        .route("/api/v1/configs/{config_id}", get(read_config))
+        .route("/api/v1/configs", get(read_config))
         .with_state(state)
 }
 
@@ -172,18 +172,23 @@ async fn health_live(State(state): State<RestState>, headers: HeaderMap) -> Resp
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ConfigQuery {
+    space: String,
+    name: String,
     json_path: Option<String>,
 }
 async fn read_config(
     State(state): State<RestState>,
-    Path(config_id): Path<String>,
     Query(query): Query<ConfigQuery>,
     headers: HeaderMap,
 ) -> Response {
     if let Err(response) = guard_read(&state, &headers).await {
         return response;
     }
-    if !valid_id(&config_id) {
+    if query.space.trim().is_empty()
+        || query.name.trim().is_empty()
+        || query.space.len() > 512
+        || query.name.len() > 512
+    {
         return problem(
             StatusCode::BAD_REQUEST,
             "INVALID_REQUEST",
@@ -191,13 +196,30 @@ async fn read_config(
             "/api/v1/configs",
         );
     }
-    let view = match state.service.read_config_by_id(&config_id).await {
+    let view = match state
+        .service
+        .read_config_by_space_and_name(&query.space, &query.name)
+        .await
+    {
         Ok(Some(view)) => view,
         Ok(None) => {
             return problem(
                 StatusCode::NOT_FOUND,
                 "NOT_FOUND",
                 "未找到配置。",
+                "/api/v1/configs",
+            );
+        }
+        Err(error)
+            if matches!(
+                error.code.as_str(),
+                "VALIDATION_FAILED" | "INVALID_NAME"
+            ) =>
+        {
+            return problem(
+                StatusCode::BAD_REQUEST,
+                "INVALID_REQUEST",
+                "请求参数无效。",
                 "/api/v1/configs",
             );
         }
@@ -368,77 +390,24 @@ fn select_json_path(value: &Value, path: &str) -> Result<Value, SafeError> {
     }
     Ok(current.clone())
 }
+/// 冒号分隔的字段路径，如 `app:database:host`；纯数字段为数组下标，如 `app:hosts:0`。
+/// 点号属于键名的一部分（如 `app:db.name`）。`:` 在 URL 查询串中可明文出现，无需百分号编码。
 fn parse_json_path(path: &str) -> Result<Vec<Segment>, SafeError> {
-    if path.len() > 512 || !path.starts_with('$') {
+    if path.is_empty() || path.len() > 512 {
         return Err(SafeError::new("JSONPATH_INVALID"));
     }
-    let chars: Vec<char> = path.chars().collect();
-    let mut index = 1;
     let mut segments = Vec::new();
-    while index < chars.len() {
-        if segments.len() >= 32 {
+    for part in path.split(':') {
+        if segments.len() >= 32 || part.is_empty() || part.len() > 128 {
             return Err(SafeError::new("JSONPATH_INVALID"));
         }
-        match chars[index] {
-            '.' => {
-                index += 1;
-                let start = index;
-                while index < chars.len()
-                    && (chars[index].is_alphanumeric() || matches!(chars[index], '_' | '-'))
-                {
-                    index += 1;
-                }
-                if start == index {
-                    return Err(SafeError::new("JSONPATH_INVALID"));
-                }
-                segments.push(Segment::Key(chars[start..index].iter().collect()));
-            }
-            '[' => {
-                index += 1;
-                if index >= chars.len() {
-                    return Err(SafeError::new("JSONPATH_INVALID"));
-                }
-                if matches!(chars[index], '\'' | '\"') {
-                    let quote = chars[index];
-                    index += 1;
-                    let mut key = String::new();
-                    while index < chars.len() && chars[index] != quote {
-                        if chars[index] == '\\' {
-                            index += 1;
-                            if index >= chars.len() {
-                                return Err(SafeError::new("JSONPATH_INVALID"));
-                            }
-                        }
-                        key.push(chars[index]);
-                        index += 1;
-                    }
-                    if index >= chars.len() || chars[index] != quote {
-                        return Err(SafeError::new("JSONPATH_INVALID"));
-                    }
-                    index += 1;
-                    if index >= chars.len() || chars[index] != ']' || key.is_empty() {
-                        return Err(SafeError::new("JSONPATH_INVALID"));
-                    }
-                    index += 1;
-                    segments.push(Segment::Key(key));
-                } else {
-                    let start = index;
-                    while index < chars.len() && chars[index].is_ascii_digit() {
-                        index += 1;
-                    }
-                    if start == index || index >= chars.len() || chars[index] != ']' {
-                        return Err(SafeError::new("JSONPATH_INVALID"));
-                    }
-                    let value: usize = chars[start..index]
-                        .iter()
-                        .collect::<String>()
-                        .parse()
-                        .map_err(|_| SafeError::new("JSONPATH_INVALID"))?;
-                    index += 1;
-                    segments.push(Segment::Index(value));
-                }
-            }
-            _ => return Err(SafeError::new("JSONPATH_INVALID")),
+        if part.bytes().all(|byte| byte.is_ascii_digit()) {
+            let value: usize = part
+                .parse()
+                .map_err(|_| SafeError::new("JSONPATH_INVALID"))?;
+            segments.push(Segment::Index(value));
+        } else {
+            segments.push(Segment::Key(part.into()));
         }
     }
     Ok(segments)
@@ -464,26 +433,28 @@ mod tests {
         }
     }
     #[test]
-    fn bounded_json_path_selects_fields_and_arrays() {
+    fn colon_separated_field_path_selects_fields_and_arrays() {
         let value: Value =
             serde_json::from_str(r#"{"app":{"hosts":["127.0.0.1"],"db.name":"local"}}"#).unwrap();
         assert_eq!(
-            select_json_path(&value, "$.app.hosts[0]").unwrap(),
+            select_json_path(&value, "app:hosts:0").unwrap(),
             json!("127.0.0.1")
         );
         assert_eq!(
-            select_json_path(&value, "$['app']['db.name']").unwrap(),
+            select_json_path(&value, "app:db.name").unwrap(),
             json!("local")
         );
         assert_eq!(
-            select_json_path(&value, "$.missing").unwrap_err().code,
+            select_json_path(&value, "app:missing").unwrap_err().code,
             "JSONPATH_NOT_FOUND"
         );
         for path in [
-            "app.name",
-            "$..name",
-            "$[*]",
-            &format!("$.{}", "a".repeat(513)),
+            "",
+            "app::hosts",
+            ":app",
+            "app:",
+            &format!("app:{}", "a".repeat(513)),
+            &["a"; 33].join(":"),
         ] {
             assert_eq!(parse_json_path(path).unwrap_err().code, "JSONPATH_INVALID");
         }
@@ -493,7 +464,7 @@ mod tests {
         let output=projected_config(&view(r#"{"safe":1,"secret":{"$configcenter.secretRef":{"id":"must-not-leak","keysetId":"must-not-leak"}}}"#)).unwrap();
         assert_eq!(output["secret"], json!({"$configcenter":"redacted"}));
         assert_eq!(
-            select_json_path(&output, "$.secret.id").unwrap_err().code,
+            select_json_path(&output, "secret:id").unwrap_err().code,
             "JSONPATH_NOT_FOUND"
         );
         assert!(!output.to_string().contains("must-not-leak"));
@@ -501,10 +472,15 @@ mod tests {
     #[tokio::test]
     async fn loopback_http_reader_requires_the_ephemeral_token_and_projects_a_field() {
         let directory=std::env::temp_dir().join(format!("configcenter-rest-{}",crate::domain::new_id().unwrap()));let path=directory.join("store.sqlite");let service=ConfigService::open(&path).await.unwrap();let workspace=service.list_workspaces().await.unwrap().remove(0);
-        let saved=service.create_config(crate::domain::SaveRequest{workspace_id:workspace.id,config_id:crate::domain::new_id().unwrap(),name:"api".into(),format:"json".into(),body:r#"{"app":{"database":{"host":"127.0.0.1"}}}"#.into(),expected_revision:None,correlation_id:crate::domain::new_id().unwrap()}).await.unwrap();
+        let saved=service.create_config(crate::domain::SaveRequest{workspace_id:workspace.id.clone(),config_id:crate::domain::new_id().unwrap(),name:"api".into(),format:"json".into(),body:r#"{"app":{"database":{"host":"127.0.0.1"}}}"#.into(),expected_revision:None,correlation_id:crate::domain::new_id().unwrap()}).await.unwrap();
+        assert_eq!(service.read_config_by_space_and_name(&workspace.id,"api").await.unwrap().unwrap().config_id,saved.config_id);
+        assert_eq!(service.read_config_by_space_and_name(&workspace.name,"api").await.unwrap().unwrap().config_id,saved.config_id);
+        assert!(service.read_config_by_space_and_name(&workspace.id,"missing").await.unwrap().is_none());
+        assert!(service.read_config_by_space_and_name(&workspace.id,"").await.is_err());
         let interface=RestInterface::new();let status=interface.start(service.clone()).await.unwrap();let token=status.access_token.unwrap();let base=status.base_url.unwrap();let host=base.strip_prefix("http://").unwrap().strip_suffix(API_PREFIX).unwrap();
-        let mut denied=TcpStream::connect(host).await.unwrap();denied.write_all(format!("GET {API_PREFIX}/configs/{} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n",saved.config_id).as_bytes()).await.unwrap();let mut denied_body=Vec::new();denied.read_to_end(&mut denied_body).await.unwrap();assert!(String::from_utf8_lossy(&denied_body).starts_with("HTTP/1.1 401"));
-        let mut stream=TcpStream::connect(host).await.unwrap();stream.write_all(format!("GET {API_PREFIX}/configs/{}?jsonPath=%24.app.database.host HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n",saved.config_id).as_bytes()).await.unwrap();let mut body=Vec::new();stream.read_to_end(&mut body).await.unwrap();let body=String::from_utf8(body).unwrap();assert!(body.starts_with("HTTP/1.1 200"));assert!(body.contains("cache-control: no-store"));assert!(body.contains("etag: \""));assert!(body.contains("\"value\":\"127.0.0.1\""));
+        let mut denied=TcpStream::connect(host).await.unwrap();denied.write_all(format!("GET {API_PREFIX}/configs?space={}&name=api HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n",workspace.id).as_bytes()).await.unwrap();let mut denied_body=Vec::new();denied.read_to_end(&mut denied_body).await.unwrap();assert!(String::from_utf8_lossy(&denied_body).starts_with("HTTP/1.1 401"));
+        let mut stream=TcpStream::connect(host).await.unwrap();stream.write_all(format!("GET {API_PREFIX}/configs?space={}&name=api&jsonPath=app:database:host HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n",workspace.id).as_bytes()).await.unwrap();let mut body=Vec::new();stream.read_to_end(&mut body).await.unwrap();let body=String::from_utf8(body).unwrap();assert!(body.starts_with("HTTP/1.1 200"));assert!(body.contains("cache-control: no-store"));assert!(body.contains("etag: \""));assert!(body.contains("\"value\":\"127.0.0.1\""));
+        let mut missing=TcpStream::connect(host).await.unwrap();missing.write_all(format!("GET {API_PREFIX}/configs?space={}&name=missing HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n",workspace.id).as_bytes()).await.unwrap();let mut missing_body=Vec::new();missing.read_to_end(&mut missing_body).await.unwrap();assert!(String::from_utf8_lossy(&missing_body).starts_with("HTTP/1.1 404"));
         interface.stop().await;service.close().await;std::fs::remove_dir_all(directory).unwrap();
     }
 }

@@ -357,6 +357,16 @@ impl SqliteRepository {
             .map(workspace_view)
             .transpose()
     }
+    pub async fn get_workspace_by_name(&self, name: &str) -> Result<Option<Workspace>, SafeError> {
+        sqlx::query("SELECT id,name,created_at FROM workspaces WHERE name=?")
+            .bind(name)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_error)?
+            .as_ref()
+            .map(workspace_view)
+            .transpose()
+    }
     pub async fn create_workspace(&self, id: &str, name: &str) -> Result<Workspace, SafeError> {
         let mut tx = self
             .pool
@@ -496,6 +506,9 @@ impl SqliteRepository {
     }
     pub async fn read_by_id(&self, id: &str) -> Result<Option<ConfigView>, SafeError> {
         sqlx::query("SELECT c.dataset_id,c.workspace_id,c.id AS config_id,c.name,c.content_format AS format,r.body,r.id AS revision_id,r.parent_revision_id,r.body_hash,c.created_at FROM configs c JOIN config_revisions r ON r.id=c.current_revision_id WHERE c.id=?").bind(id).fetch_optional(&self.pool).await.map_err(db_error)?.as_ref().map(view).transpose()
+    }
+    pub async fn read_by_space_and_name(&self, space: &str, name: &str) -> Result<Option<ConfigView>, SafeError> {
+        sqlx::query("SELECT c.dataset_id,c.workspace_id,c.id AS config_id,c.name,c.content_format AS format,r.body,r.id AS revision_id,r.parent_revision_id,r.body_hash,c.created_at FROM configs c JOIN config_revisions r ON r.id=c.current_revision_id WHERE c.workspace_id=? AND c.name=?").bind(space).bind(name).fetch_optional(&self.pool).await.map_err(db_error)?.as_ref().map(view).transpose()
     }
     pub async fn create(&self, request: SaveRequest) -> Result<ConfigView, SafeError> {
         self.save_checked(request, false).await

@@ -481,6 +481,25 @@ impl ConfigService {
         }
         self.repository.read_by_id(id).await
     }
+    pub async fn read_config_by_space_and_name(
+        &self,
+        space: &str,
+        name: &str,
+    ) -> Result<Option<ConfigView>, SafeError> {
+        let workspace = if valid_id(space) {
+            self.repository.get_workspace(space).await?
+        } else {
+            let space_name = validate_name(space)?;
+            self.repository.get_workspace_by_name(&space_name).await?
+        };
+        let Some(workspace) = workspace else {
+            return Ok(None);
+        };
+        let name = validate_name(name)?;
+        self.repository
+            .read_by_space_and_name(&workspace.id, &name)
+            .await
+    }
     pub async fn read_with_outcome(
         &self,
         space: &str,

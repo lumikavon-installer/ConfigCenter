@@ -47,9 +47,9 @@
 
 ### 3.1.1 本轮已交付的只读切片
 
-当前桌面应用只注册 `GET /api/v1/health/live` 和 `GET /api/v1/configs/{configId}`。监听器默认关闭，桌面界面显式启动后由 OS 分配端口并且只绑定 `127.0.0.1`；本轮没有 REST 写入、导入、秘密或空间修改路由。
+当前桌面应用只注册 `GET /api/v1/health/live` 和 `GET /api/v1/configs?space=...&name=...`。监听器默认开启，只绑定 `127.0.0.1:6329`（桌面界面可停止/重启）；本轮没有 REST 写入、导入、秘密或空间修改路由。
 
-`GET /configs/{configId}?jsonPath=...` 可读取 JSON 配置的特定字段。`jsonPath` 是受限子集：根 `$`、字段 `.name` 或 `['name.with.dot']`、以及数组下标 `[0]`；最大 512 字节、32 段，不接受递归下降、通配符、过滤器、切片或脚本。未命中为 `404 JSONPATH_NOT_FOUND`，语法或 YAML 配置为 `400 JSONPATH_INVALID` / `JSONPATH_UNSUPPORTED_FORMAT`。返回体含实际 `configId`、`workspaceId`、`revisionId`、`jsonPath` 与 `value`。
+`GET /configs?space=...&name=...&jsonPath=...` 按空间与配置名称读取 JSON 配置的特定字段。`space` 接受空间 ID 或空间名称，`name` 为配置名称。`jsonPath` 采用冒号分隔：段间以半角 `:` 分隔，如 `app:database:host`；纯数字段为数组下标，如 `app:hosts:0`；点号属于键名的一部分（如 `app:db.name`）；最大 512 字节、32 段，不接受 `$` 前缀、递归下降、通配符、过滤器、切片或脚本，`:` 不得出现在键名中。`:` 在 URL 查询串中可明文出现，无需百分号编码。未命中为 `404 JSONPATH_NOT_FOUND`，语法或 YAML 配置为 `400 JSONPATH_INVALID` / `JSONPATH_UNSUPPORTED_FORMAT`。返回体含实际 `configId`、`workspaceId`、`revisionId`、`jsonPath` 与 `value`。
 
 任何 `$configcenter.secretRef` 节点在完整读取和 JSONPath 投影前均替换为 `{"$configcenter":"redacted"}`；不会返回 secret ID、keyset ID、字段路径、generation 或明文。所有已交付响应设置 `Cache-Control: no-store`，`ETag` 为当前正文哈希的强 ETag。
 
