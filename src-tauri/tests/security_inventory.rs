@@ -35,7 +35,7 @@ fn canary_scanner_detects_each_encoding_and_accepts_clean_output() {
         &canary
     ));
 }
-const MAIN: [&str; 23] = [
+const MAIN: [&str; 24] = [
     "list_workspaces",
     "get_workspace",
     "create_workspace",
@@ -48,6 +48,7 @@ const MAIN: [&str; 23] = [
     "get_local_http_status",
     "start_local_http_interface",
     "stop_local_http_interface",
+    "test_local_http_request",
     "confirm_exit",
     "cancel_exit_confirmation",
     "begin_secret_save",

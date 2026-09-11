@@ -9,7 +9,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -110,6 +110,73 @@ impl RestInterface {
             let _ = running.shutdown.send(());
         }
     }
+    /// 经回环发起一次真实 HTTP 请求并回显状态码与正文，供桌面 UI 的测试按钮使用。
+    /// 浏览器 fetch 受 CSP/CORS 限制无法直连本机接口，因此测试必须走 IPC 由 Rust 侧执行。
+    pub async fn test_request(
+        &self,
+        path: Option<&str>,
+        token: Option<&str>,
+    ) -> Result<LocalHttpTestResult, SafeError> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let address = match self.running.lock().await.as_ref() {
+            Some(running) => running.address,
+            None => return Err(SafeError::new("REST_DISABLED")),
+        };
+        let path = path.unwrap_or_default();
+        let token = token.unwrap_or_default();
+        // 强校验杜绝 CRLF/请求走私：只允许 /api/v1/ 下的可打印 ASCII 目标。
+        if !path.starts_with("/api/v1/")
+            || path.len() > 2048
+            || !path.bytes().all(|byte| (0x21..=0x7E).contains(&byte))
+            || token.is_empty()
+            || token.len() > 256
+            || !token.bytes().all(|byte| (0x21..=0x7E).contains(&byte))
+        {
+            return Err(SafeError::new("INVALID_REQUEST"));
+        }
+        let host = format!("127.0.0.1:{}", address.port());
+        let request = format!(
+            "GET {path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+        );
+        let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+            let mut stream = tokio::net::TcpStream::connect(address)
+                .await
+                .map_err(|_| SafeError::new("REST_DISABLED"))?;
+            stream
+                .write_all(request.as_bytes())
+                .await
+                .map_err(|_| SafeError::new("REST_DISABLED"))?;
+            let mut raw = Vec::new();
+            stream
+                .read_to_end(&mut raw)
+                .await
+                .map_err(|_| SafeError::new("REST_DISABLED"))?;
+            let text = String::from_utf8_lossy(&raw);
+            let mut parts = text.splitn(2, "\r\n\r\n");
+            let head = parts.next().unwrap_or("");
+            let body = parts.next().unwrap_or("");
+            let status: u16 = head
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("")
+                .parse()
+                .map_err(|_| SafeError::new("REST_DISABLED"))?;
+            Ok::<_, SafeError>(LocalHttpTestResult {
+                status,
+                body: body.chars().take(2000).collect(),
+            })
+        })
+        .await
+        .map_err(|_| SafeError::new("REST_DISABLED"))??;
+        Ok(outcome)
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalHttpTestResult {
+    pub status: u16,
+    pub body: String,
 }
 
 fn issue_token() -> Result<Zeroizing<String>, SafeError> {
@@ -531,6 +598,11 @@ mod tests {
         service.create_config(crate::domain::SaveRequest{workspace_id:workspace.id.clone(),config_id:crate::domain::new_id().unwrap(),name:"api-yaml".into(),format:"yaml".into(),body:"app:\n  database:\n    host: 127.0.0.1\n".into(),expected_revision:None,correlation_id:crate::domain::new_id().unwrap()}).await.unwrap();
         let mut yaml=TcpStream::connect(host).await.unwrap();yaml.write_all(format!("GET {API_PREFIX}/configs?space={}&name=api-yaml&jsonPath=app:database:host HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n",workspace.id).as_bytes()).await.unwrap();let mut yaml_body=Vec::new();yaml.read_to_end(&mut yaml_body).await.unwrap();let yaml_body=String::from_utf8(yaml_body).unwrap();assert!(yaml_body.starts_with("HTTP/1.1 200"));assert!(yaml_body.ends_with("\r\n\r\n\"127.0.0.1\""));
         let mut missing=TcpStream::connect(host).await.unwrap();missing.write_all(format!("GET {API_PREFIX}/configs?space={}&name=missing HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n",workspace.id).as_bytes()).await.unwrap();let mut missing_body=Vec::new();missing.read_to_end(&mut missing_body).await.unwrap();assert!(String::from_utf8_lossy(&missing_body).starts_with("HTTP/1.1 404"));
+        let probe_path=format!("/api/v1/configs?space={}&name=api&jsonPath=app:database:host",workspace.id);let probed=interface.test_request(Some(probe_path.as_str()),Some(token.as_str())).await.unwrap();assert_eq!(probed.status,200);assert!(probed.body.contains("127.0.0.1"));
+        let unauthorized_path=format!("/api/v1/configs?space={}&name=api",workspace.id);let unauthorized=interface.test_request(Some(unauthorized_path.as_str()),Some("bad-token")).await.unwrap();assert_eq!(unauthorized.status,401);
+        assert!(interface.test_request(Some("/etc/passwd"),Some(token.as_str())).await.is_err());
+        assert!(interface.test_request(Some("/api/v1/configs?space=x HTTP/1.1\r\nEvil: 1"),Some(token.as_str())).await.is_err());
+        assert!(interface.test_request(None,Some(token.as_str())).await.is_err());
         interface.stop().await;service.close().await;std::fs::remove_dir_all(directory).unwrap();
     }
 }

@@ -788,6 +788,27 @@ async fn stop_local_http_interface(
     Ok(state.rest.status().await)
 }
 #[tauri::command]
+async fn test_local_http_request(
+    webview: Webview,
+    state: State<'_, CoreState>,
+    path: Option<String>,
+    mut token: Option<String>,
+) -> Result<rest::LocalHttpTestResult, SafeError> {
+    let result = async {
+        authorize(&webview, &state)?;
+        state
+            .rest
+            .test_request(path.as_deref(), token.as_deref())
+            .await
+    }
+    .await;
+    // 界面令牌仅用于本次测试，用后即清零。
+    if let Some(secret) = token.as_mut() {
+        secret.zeroize();
+    }
+    result
+}
+#[tauri::command]
 async fn list_configs(
     webview: Webview,
     state: State<'_, CoreState>,
@@ -1046,7 +1067,7 @@ async fn native_test_report(
 }
 
 #[cfg(feature = "native-test")]
-const ALL_COMMANDS: [&str; 26] = [
+const ALL_COMMANDS: [&str; 27] = [
     "list_workspaces",
     "get_workspace",
     "create_workspace",
@@ -1072,7 +1093,8 @@ const ALL_COMMANDS: [&str; 26] = [
     "set_lock_password",
     "unlock_app",
     "lock_app",
-    "record_activity",
+        "record_activity",
+    "test_local_http_request",
 ];
 #[cfg(feature = "native-test")]
 struct StartupFaultVault {
@@ -1256,6 +1278,7 @@ pub fn run() {
         get_local_http_status,
         start_local_http_interface,
         stop_local_http_interface,
+        test_local_http_request,
         confirm_exit,
         cancel_exit_confirmation,
         begin_secret_save,
@@ -1288,6 +1311,7 @@ pub fn run() {
         get_local_http_status,
         start_local_http_interface,
         stop_local_http_interface,
+        test_local_http_request,
         confirm_exit,
         cancel_exit_confirmation,
         begin_secret_save,

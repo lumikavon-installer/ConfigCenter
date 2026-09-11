@@ -13,3 +13,4 @@ export interface ReadConfigResult { config:ConfigView|null; outcome:SaveOutcomeV
 export interface DesktopSettings { closeToTray:boolean; autostartEnabled:boolean; idleTimeoutSeconds:number; passwordConfigured:boolean; locked:boolean }
 export interface DesktopSettingsInput { closeToTray:boolean; autostartEnabled:boolean; idleTimeoutSeconds:number }
 export interface RestInterfaceStatus { enabled:boolean; baseUrl:string|null; accessToken?:string }
+export interface LocalHttpTestResult { status:number; body:string }
