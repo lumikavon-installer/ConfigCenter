@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-09-10)
 Phase: 2 — 日常配置库与编辑历史
 Plan: Not started
 Status: Phase 01 shipped — PR #1
-Last activity: 2026-09-10 - Completed quick task 260910-ey7: workspace CRUD, local read-only REST/JSONPath, editor controls, and save/API workflow
+Last activity: 2026-09-11 - Completed quick task 260911-k29: default-on 127.0.0.1:6329 REST switch, full API examples with test button, header h1 removed
 
 Progress: Phase 01 plans 4/4 complete; Phase 2 is ready to plan; milestone percentage not calculated (future phases unscoped)
 
@@ -86,6 +86,7 @@ None yet.
 | 260910-7gz | Open DevTool context menus; build/security checks passed, native click verification pending | 2026-09-10 | 85e434d | [260910-7gz-add-open-devtool-context-menu](./quick/260910-7gz-add-open-devtool-context-menu/) |
 | 260910-80i | Complete editor, YAML, desktop settings, tray/autostart controls, and API guidance; Windows runtime acceptance pending | 2026-09-10 | 7f8393d | [260910-80i-complete-editor-desktop-settings](./quick/260910-80i-complete-editor-desktop-settings/) |
 | 260910-ey7 | Workspace CRUD, default-off read-only loopback REST with JSONPath, creation menu, and saving/API workflow; Windows interaction acceptance pending | 2026-09-10 | 64c73f5 | [260910-ey7-execute-tasks-md-workspace-crud-editor-c](./quick/260910-ey7-execute-tasks-md-workspace-crud-editor-c/) |
+| 260911-k29 | Default-on 127.0.0.1:6329 REST switch, full API examples with test button, header h1 removed | 2026-09-11 | 0defff1 | [260911-k29-api-6329-examples-header](./quick/260911-k29-api-6329-examples-header/) |
 
 ## Deferred Items
 
