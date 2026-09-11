@@ -90,6 +90,7 @@ None yet.
 | 260911-n42 | Query configs by space plus name, colon-separated jsonPath without URL-encoded separators | 2026-09-11 | fb9df7b | [260911-n42-space-name-query-colon-field](./quick/260911-n42-space-name-query-colon-field/) |
 | 260911-t38 | API dialog drops stop buttons and switch, x close top-right, API always on | 2026-09-11 | d2a4042 | [260911-t38-api-dialog-always-on](./quick/260911-t38-api-dialog-always-on/) |
 | 260911-p51 | Query responses return bare content JSON, YAML supports jsonPath field queries | 2026-09-11 | e2dc6be | [260911-p51-bare-content-yaml-field](./quick/260911-p51-bare-content-yaml-field/) |
+| 260911-h63 | Fix API test button via IPC loopback request instead of browser fetch | 2026-09-11 | d211dd5 | [260911-h63-fix-api-test-invoke](./quick/260911-h63-fix-api-test-invoke/) |
 
 ## Deferred Items
 
