@@ -210,6 +210,7 @@ impl SafeError {
             "PASSWORD_REQUIRED" => "请设置至少 12 个字符的应用密码。",
             "AUTOSTART_ERROR" => "无法更新系统自启动状态。设置未完成，请检查系统权限后重试。",
             "REST_DISABLED" => "本机 HTTP 接口尚未启动。",
+            "REST_PORT_OCCUPIED" => "默认端口 6329 被占用，本机 HTTP 接口未能启动。请释放 127.0.0.1:6329 后重试。",
             "JSONPATH_INVALID" => "JSONPath 只支持受限的字段和数组下标选择语法。",
             "JSONPATH_NOT_FOUND" => "JSONPath 没有匹配到配置字段。",
             "JSONPATH_UNSUPPORTED_FORMAT" => "JSONPath 当前仅适用于 JSON 配置。",

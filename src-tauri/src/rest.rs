@@ -25,6 +25,8 @@ use tokio::{
 use zeroize::Zeroizing;
 
 const API_PREFIX: &str = "/api/v1";
+pub const DEFAULT_REST_PORT: u16 = 6329;
+pub const DEFAULT_REST_HOST: &str = "127.0.0.1";
 const READ_SCOPE: &str = "configs:read";
 const REQUEST_LIMIT: usize = 120;
 const REQUEST_WINDOW: Duration = Duration::from_secs(60);
@@ -32,6 +34,7 @@ const REQUEST_WINDOW: Duration = Duration::from_secs(60);
 struct RunningInterface {
     address: SocketAddr,
     shutdown: oneshot::Sender<()>,
+    access_token: Zeroizing<String>,
 }
 pub struct RestInterface {
     running: Mutex<Option<RunningInterface>>,
@@ -47,7 +50,7 @@ impl RestInterface {
             Some(running) => RestInterfaceStatus {
                 enabled: true,
                 base_url: Some(base_url(running.address)),
-                access_token: None,
+                access_token: Some(running.access_token.to_string()),
             },
             None => RestInterfaceStatus {
                 enabled: false,
@@ -62,12 +65,17 @@ impl RestInterface {
             return Ok(RestInterfaceStatus {
                 enabled: true,
                 base_url: Some(base_url(existing.address)),
-                access_token: None,
+                access_token: Some(existing.access_token.to_string()),
             });
         }
-        let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
-            .await
-            .map_err(|_| SafeError::new("REST_DISABLED"))?;
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, DEFAULT_REST_PORT));
+        let listener = TcpListener::bind(address).await.map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AddrInUse {
+                SafeError::new("REST_PORT_OCCUPIED")
+            } else {
+                SafeError::new("REST_DISABLED")
+            }
+        })?;
         let address = listener
             .local_addr()
             .map_err(|_| SafeError::new("REST_DISABLED"))?;
@@ -86,7 +94,11 @@ impl RestInterface {
                 })
                 .await;
         });
-        *running = Some(RunningInterface { address, shutdown });
+        *running = Some(RunningInterface {
+            address,
+            shutdown,
+            access_token: Zeroizing::new(issued.clone()),
+        });
         Ok(RestInterfaceStatus {
             enabled: true,
             base_url: Some(base_url(address)),

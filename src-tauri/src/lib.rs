@@ -495,7 +495,7 @@ async fn begin_secret_save(
         WebviewUrl::App("secret-entry.html".into()),
     )
     .devtools(false)
-    .title("录入秘密 · ConfigCenter")
+    .title("录入秘密 · 配置中心")
     .inner_size(560., 640.)
     .min_inner_size(320., 400.)
     .visible(false)
@@ -1341,6 +1341,11 @@ pub fn run() {
             #[cfg(feature="native-test")]
             isolation_baseline,
         });
+        // 查询 API 开关默认开启：仅绑定 127.0.0.1:6329，占用时保持关闭并由 UI 显示手动启动入口。
+        {
+            let state = app.state::<CoreState>();
+            let _ = tauri::async_runtime::block_on(state.rest.start(state.service.clone()));
+        }
         #[cfg(feature="native-test")]
         if std::env::var_os("CONFIGCENTER_NATIVE_SCENARIO").is_some(){app.add_capability(r#"{"identifier":"native-test-only","windows":["main"],"permissions":["allow-native-test-report"]}"#)?;}
         #[cfg(feature="native-test")]
@@ -1357,16 +1362,16 @@ pub fn run() {
             &PredefinedMenuItem::separator(app)?,
             &devtools,
         ])?));
-        let tray_open=MenuItem::with_id(app,"tray-open","打开 ConfigCenter",true,None::<&str>)?;
+        let tray_open=MenuItem::with_id(app,"tray-open","打开配置中心",true,None::<&str>)?;
         let tray_lock=MenuItem::with_id(app,"tray-lock","锁定秘密",true,None::<&str>)?;
         let tray_exit=MenuItem::with_id(app,"tray-exit","退出应用",true,None::<&str>)?;
         let tray_menu=Menu::with_items(app,&[&tray_open,&tray_lock,&PredefinedMenuItem::separator(app)?,&tray_exit])?;
-        let mut tray_builder=TrayIconBuilder::with_id("configcenter-tray").tooltip("ConfigCenter").menu(&tray_menu).show_menu_on_left_click(false)
+        let mut tray_builder=TrayIconBuilder::with_id("configcenter-tray").tooltip("配置中心").menu(&tray_menu).show_menu_on_left_click(false)
             .on_menu_event(|app,event|match event.id.as_ref(){"tray-open"=>show_main(app),"tray-lock"=>{let handle=app.clone();tauri::async_runtime::spawn(async move{let state=handle.state::<CoreState>();if state.lock.lock_now(){clear_locked_state(&handle).await;}});},"tray-exit"=>request_exit_confirmation(app),_=>{}})
             .on_tray_icon_event(|tray,event|{if matches!(event,TrayIconEvent::Click{button:MouseButton::Left,button_state:MouseButtonState::Up,..}){show_main(tray.app_handle());}});
         if let Some(icon)=app.default_window_icon(){tray_builder=tray_builder.icon(icon.clone());}
         app.manage(DesktopTray(tray_builder.build(app)?));
-        let window=WebviewWindowBuilder::new(app,"main",WebviewUrl::App("index.html".into())).devtools(true).visible(!silent).title("ConfigCenter").inner_size(1366.,900.).min_inner_size(320.,480.).on_navigation(local_origin).on_new_window(|_,_|tauri::webview::NewWindowResponse::Deny)
+        let window=WebviewWindowBuilder::new(app,"main",WebviewUrl::App("index.html".into())).devtools(true).visible(!silent).title("配置中心").inner_size(1366.,900.).min_inner_size(320.,480.).on_navigation(local_origin).on_new_window(|_,_|tauri::webview::NewWindowResponse::Deny)
         .on_page_load(|window,payload|{
             #[cfg(feature="native-test")]
             if payload.event()==tauri::webview::PageLoadEvent::Finished {
