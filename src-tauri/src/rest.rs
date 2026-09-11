@@ -226,7 +226,7 @@ async fn read_config(
         Err(error) => return problem_for(error, "/api/v1/configs"),
     };
     let etag = format!("\"{}\"", view.body_hash);
-    let output=match query.json_path.as_deref(){Some(path)=>match json_path_result(&view,path){Ok(value)=>Json(json!({"configId":view.config_id,"workspaceId":view.workspace_id,"revisionId":view.revision_id,"jsonPath":path,"value":value})).into_response(),Err(error)=>return problem_for(error,"/api/v1/configs")},None=>match projected_config(&view){Ok(content)=>Json(json!({"configId":view.config_id,"workspaceId":view.workspace_id,"name":view.name,"format":view.format,"revisionId":view.revision_id,"content":content})).into_response(),Err(error)=>return problem_for(error,"/api/v1/configs")}};
+    let output=match query.json_path.as_deref(){Some(path)=>match json_path_result(&view,path){Ok(value)=>Json(value).into_response(),Err(error)=>return problem_for(error,"/api/v1/configs")},None=>match projected_config(&view){Ok(content)=>Json(content).into_response(),Err(error)=>return problem_for(error,"/api/v1/configs")}};
     let mut response = no_store(StatusCode::OK, output);
     if let Ok(value) = HeaderValue::from_str(&etag) {
         response
@@ -342,8 +342,46 @@ fn projected_config(view: &ConfigView) -> Result<Value, SafeError> {
         let value: Value =
             serde_json::from_str(&view.body).map_err(|_| SafeError::new("STORAGE_CORRUPT"))?;
         Ok(redact_secret_references(value))
+    } else if view.format == "yaml" {
+        let documents = yaml_rust2::YamlLoader::load_from_str(&view.body)
+            .map_err(|_| SafeError::new("STORAGE_CORRUPT"))?;
+        if documents.len() != 1 {
+            return Err(SafeError::new("STORAGE_CORRUPT"));
+        }
+        Ok(redact_secret_references(yaml_to_json(&documents[0])?))
     } else {
-        Ok(Value::String(view.body.clone()))
+        Err(SafeError::new("STORAGE_CORRUPT"))
+    }
+}
+fn yaml_to_json(node: &yaml_rust2::Yaml) -> Result<Value, SafeError> {
+    use yaml_rust2::Yaml::*;
+    match node {
+        Null | BadValue => Ok(Value::Null),
+        Boolean(flag) => Ok(Value::Bool(*flag)),
+        Integer(number) => Ok(Value::Number((*number).into())),
+        Real(text) => text
+            .parse::<f64>()
+            .ok()
+            .and_then(serde_json::Number::from_f64)
+            .map(Value::Number)
+            .ok_or_else(|| SafeError::new("STORAGE_CORRUPT")),
+        String(text) => Ok(Value::String(text.clone())),
+        Array(items) => items.iter().map(yaml_to_json).collect(),
+        Hash(entries) => {
+            let mut object = serde_json::Map::with_capacity(entries.len());
+            for (key, value) in entries {
+                let name = match key {
+                    String(text) => text.clone(),
+                    Boolean(flag) => flag.to_string(),
+                    Integer(number) => number.to_string(),
+                    Real(text) => text.clone(),
+                    _ => return Err(SafeError::new("STORAGE_CORRUPT")),
+                };
+                object.insert(name, yaml_to_json(value)?);
+            }
+            Ok(Value::Object(object))
+        }
+        Alias(_) => Err(SafeError::new("STORAGE_CORRUPT")),
     }
 }
 fn redact_secret_references(value: Value) -> Value {
@@ -367,11 +405,7 @@ fn redact_secret_references(value: Value) -> Value {
     }
 }
 fn json_path_result(view: &ConfigView, path: &str) -> Result<Value, SafeError> {
-    if view.format != "json" {
-        return Err(SafeError::new("JSONPATH_UNSUPPORTED_FORMAT"));
-    }
-    let value = projected_config(view)?;
-    select_json_path(&value, path)
+    select_json_path(&projected_config(view)?, path)
 }
 #[derive(Debug, PartialEq, Eq)]
 enum Segment {
@@ -432,6 +466,19 @@ mod tests {
             created_at: None,
         }
     }
+    fn yaml_view(body: &str) -> ConfigView {
+        ConfigView { format: "yaml".into(), ..view(body) }
+    }
+    #[test]
+    fn yaml_body_converts_to_json_and_supports_field_paths() {
+        let output = projected_config(&yaml_view("app:\n  database:\n    host: 127.0.0.1\n    port: 5432\n")).unwrap();
+        assert_eq!(output["app"]["database"]["host"], json!("127.0.0.1"));
+        assert_eq!(output["app"]["database"]["port"], json!(5432));
+        assert_eq!(json_path_result(&yaml_view("app:\n  hosts:\n    - 127.0.0.1\n"), "app:hosts:0").unwrap(), json!("127.0.0.1"));
+        assert_eq!(yaml_to_json(&yaml_rust2::YamlLoader::load_from_str("a: 1\n").unwrap().remove(0)).unwrap(), json!({"a":1}));
+        assert!(yaml_to_json(&yaml_rust2::YamlLoader::load_from_str("a: .inf\n").unwrap().remove(0)).is_err());
+        assert!(projected_config(&yaml_view("just a scalar\n")).unwrap() == json!("just a scalar"));
+    }
     #[test]
     fn colon_separated_field_path_selects_fields_and_arrays() {
         let value: Value =
@@ -479,7 +526,10 @@ mod tests {
         assert!(service.read_config_by_space_and_name(&workspace.id,"").await.is_err());
         let interface=RestInterface::new();let status=interface.start(service.clone()).await.unwrap();let token=status.access_token.unwrap();let base=status.base_url.unwrap();let host=base.strip_prefix("http://").unwrap().strip_suffix(API_PREFIX).unwrap();
         let mut denied=TcpStream::connect(host).await.unwrap();denied.write_all(format!("GET {API_PREFIX}/configs?space={}&name=api HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n",workspace.id).as_bytes()).await.unwrap();let mut denied_body=Vec::new();denied.read_to_end(&mut denied_body).await.unwrap();assert!(String::from_utf8_lossy(&denied_body).starts_with("HTTP/1.1 401"));
-        let mut stream=TcpStream::connect(host).await.unwrap();stream.write_all(format!("GET {API_PREFIX}/configs?space={}&name=api&jsonPath=app:database:host HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n",workspace.id).as_bytes()).await.unwrap();let mut body=Vec::new();stream.read_to_end(&mut body).await.unwrap();let body=String::from_utf8(body).unwrap();assert!(body.starts_with("HTTP/1.1 200"));assert!(body.contains("cache-control: no-store"));assert!(body.contains("etag: \""));assert!(body.contains("\"value\":\"127.0.0.1\""));
+        let mut stream=TcpStream::connect(host).await.unwrap();stream.write_all(format!("GET {API_PREFIX}/configs?space={}&name=api&jsonPath=app:database:host HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n",workspace.id).as_bytes()).await.unwrap();let mut body=Vec::new();stream.read_to_end(&mut body).await.unwrap();let body=String::from_utf8(body).unwrap();assert!(body.starts_with("HTTP/1.1 200"));assert!(body.contains("cache-control: no-store"));assert!(body.contains("etag: \""));assert!(body.ends_with("\r\n\r\n\"127.0.0.1\""));assert!(!body.contains("configId"));
+        let mut full=TcpStream::connect(host).await.unwrap();full.write_all(format!("GET {API_PREFIX}/configs?space={}&name=api HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n",workspace.id).as_bytes()).await.unwrap();let mut full_body=Vec::new();full.read_to_end(&mut full_body).await.unwrap();let full_body=String::from_utf8(full_body).unwrap();assert!(full_body.starts_with("HTTP/1.1 200"));assert!(full_body.contains(r#""host":"127.0.0.1""#));assert!(!full_body.contains("configId"));assert!(!full_body.contains("workspaceId"));
+        service.create_config(crate::domain::SaveRequest{workspace_id:workspace.id.clone(),config_id:crate::domain::new_id().unwrap(),name:"api-yaml".into(),format:"yaml".into(),body:"app:\n  database:\n    host: 127.0.0.1\n".into(),expected_revision:None,correlation_id:crate::domain::new_id().unwrap()}).await.unwrap();
+        let mut yaml=TcpStream::connect(host).await.unwrap();yaml.write_all(format!("GET {API_PREFIX}/configs?space={}&name=api-yaml&jsonPath=app:database:host HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n",workspace.id).as_bytes()).await.unwrap();let mut yaml_body=Vec::new();yaml.read_to_end(&mut yaml_body).await.unwrap();let yaml_body=String::from_utf8(yaml_body).unwrap();assert!(yaml_body.starts_with("HTTP/1.1 200"));assert!(yaml_body.ends_with("\r\n\r\n\"127.0.0.1\""));
         let mut missing=TcpStream::connect(host).await.unwrap();missing.write_all(format!("GET {API_PREFIX}/configs?space={}&name=missing HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n",workspace.id).as_bytes()).await.unwrap();let mut missing_body=Vec::new();missing.read_to_end(&mut missing_body).await.unwrap();assert!(String::from_utf8_lossy(&missing_body).starts_with("HTTP/1.1 404"));
         interface.stop().await;service.close().await;std::fs::remove_dir_all(directory).unwrap();
     }
