@@ -87,6 +87,7 @@ None yet.
 | 260910-80i | Complete editor, YAML, desktop settings, tray/autostart controls, and API guidance; Windows runtime acceptance pending | 2026-09-10 | 7f8393d | [260910-80i-complete-editor-desktop-settings](./quick/260910-80i-complete-editor-desktop-settings/) |
 | 260910-ey7 | Workspace CRUD, default-off read-only loopback REST with JSONPath, creation menu, and saving/API workflow; Windows interaction acceptance pending | 2026-09-10 | 64c73f5 | [260910-ey7-execute-tasks-md-workspace-crud-editor-c](./quick/260910-ey7-execute-tasks-md-workspace-crud-editor-c/) |
 | 260911-k29 | Default-on 127.0.0.1:6329 REST switch, full API examples with test button, header h1 removed | 2026-09-11 | 0defff1 | [260911-k29-api-6329-examples-header](./quick/260911-k29-api-6329-examples-header/) |
+| 260911-n42 | Query configs by space plus name, colon-separated jsonPath without URL-encoded separators | 2026-09-11 | fb9df7b | [260911-n42-space-name-query-colon-field](./quick/260911-n42-space-name-query-colon-field/) |
 
 ## Deferred Items
 
