@@ -1,3 +1,4 @@
+#![cfg(target_os = "windows")]
 use configcenter::{domain::new_id,vault::{RootProvisioner,VaultPort,WindowsCredentialVault}};
 use std::sync::Arc;
 use std::sync::{Mutex,atomic::{AtomicBool,AtomicUsize,Ordering},mpsc};

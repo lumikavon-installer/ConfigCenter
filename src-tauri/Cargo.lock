@@ -648,12 +648,13 @@ dependencies = [
 
 [[package]]
 name = "configcenter"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes-gcm",
  "axum",
  "flate2",
  "getrandom 0.4.3",
+ "gtk",
  "libsqlite3-sys",
  "serde",
  "serde_json",

@@ -188,6 +188,44 @@ fn secret_origin(url: &tauri::Url) -> bool {
     main.set_path("/index.html");
     local_origin(&main)
 }
+#[cfg(target_os = "windows")]
+fn window_handle(window: &tauri::Window) -> Result<u64, SafeError> {
+    window
+        .hwnd()
+        .map(|handle| handle.0 as usize as u64)
+        .map_err(|_| SafeError::new("ACCESS_DENIED"))
+}
+#[cfg(target_os = "linux")]
+fn window_handle(window: &tauri::Window) -> Result<u64, SafeError> {
+    use gtk::glib::object::ObjectType;
+    window
+        .gtk_window()
+        .map(|window| window.as_ptr() as usize as u64)
+        .map_err(|_| SafeError::new("ACCESS_DENIED"))
+}
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+fn window_handle(_window: &tauri::Window) -> Result<u64, SafeError> {
+    Err(SafeError::new("ACCESS_DENIED"))
+}
+#[cfg(target_os = "windows")]
+fn webview_window_handle(window: &WebviewWindow) -> Result<u64, SafeError> {
+    window
+        .hwnd()
+        .map(|handle| handle.0 as usize as u64)
+        .map_err(|_| SafeError::new("ACCESS_DENIED"))
+}
+#[cfg(target_os = "linux")]
+fn webview_window_handle(window: &WebviewWindow) -> Result<u64, SafeError> {
+    use gtk::glib::object::ObjectType;
+    window
+        .gtk_window()
+        .map(|window| window.as_ptr() as usize as u64)
+        .map_err(|_| SafeError::new("ACCESS_DENIED"))
+}
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+fn webview_window_handle(_window: &WebviewWindow) -> Result<u64, SafeError> {
+    Err(SafeError::new("ACCESS_DENIED"))
+}
 fn trusted_caller(webview: &Webview, state: &CoreState) -> Result<(String, u64), SafeError> {
     let guard = state
         .trusted
@@ -196,14 +234,8 @@ fn trusted_caller(webview: &Webview, state: &CoreState) -> Result<(String, u64),
     let trusted = guard
         .as_ref()
         .ok_or_else(|| SafeError::new("ACCESS_DENIED"))?;
-    let caller = webview
-        .window()
-        .hwnd()
-        .map_err(|_| SafeError::new("ACCESS_DENIED"))?;
-    let owned = trusted
-        .window
-        .hwnd()
-        .map_err(|_| SafeError::new("ACCESS_DENIED"))?;
+    let caller = window_handle(&webview.window())?;
+    let owned = webview_window_handle(&trusted.window)?;
     if webview.label() != "secret-entry"
         || webview.window().label() != "secret-entry"
         || !webview.url().is_ok_and(|url| secret_origin(&url))
@@ -294,8 +326,8 @@ async fn begin_secret_save(
             return Err(SafeError::new("ACCESS_DENIED"));
         }
     };
-    let owner = match window.hwnd() {
-        Ok(hwnd) => hwnd.0 as usize as u64,
+    let owner = match webview_window_handle(&window) {
+        Ok(owner) => owner,
         Err(_) => {
             let _ = window.destroy();
             state.secret_open.store(false, Ordering::SeqCst);
@@ -422,11 +454,8 @@ fn authorize_identity(webview: &Webview, state: &CoreState) -> Result<(), SafeEr
     let owned = owned
         .as_ref()
         .ok_or_else(|| SafeError::new("ACCESS_DENIED"))?;
-    let caller_handle = webview
-        .window()
-        .hwnd()
-        .map_err(|_| SafeError::new("ACCESS_DENIED"))?;
-    let owned_handle = owned.hwnd().map_err(|_| SafeError::new("ACCESS_DENIED"))?;
+    let caller_handle = window_handle(&webview.window())?;
+    let owned_handle = webview_window_handle(owned)?;
     if !webview.url().is_ok_and(|url| local_origin(&url)) {
         return Err(SafeError::new("ACCESS_DENIED"));
     }
@@ -445,7 +474,7 @@ fn authorize_identity(webview: &Webview, state: &CoreState) -> Result<(), SafeEr
     {
         if webview.label() == "conflict-peer"
             && webview.window().label() == "conflict-peer"
-            && peer.hwnd().is_ok_and(|h| h == caller_handle)
+            && webview_window_handle(peer).is_ok_and(|handle| handle == caller_handle)
         {
             return Ok(());
         }
@@ -846,29 +875,31 @@ async fn native_test_report(
     authorize(&webview, &state)?;
     let scenario = std::env::var("CONFIGCENTER_NATIVE_SCENARIO")
         .map_err(|_| SafeError::new("ACCESS_DENIED"))?;
-    let (version_send, version_receive) = tokio::sync::oneshot::channel();
-    webview
-        .with_webview(move |native| {
-            // Infer the PWSTR ABI type from WebView2's own windows-core version.
-            let mut pointer = Default::default();
-            let version = unsafe {
-                let result = native.environment().BrowserVersionString(&mut pointer);
-                let value = if result.is_ok() && !pointer.is_null() {
-                    pointer.to_string().ok()
-                } else {
-                    None
+    #[cfg(target_os = "windows")]
+    let webview_version = {
+        let (version_send, version_receive) = tokio::sync::oneshot::channel();
+        webview
+            .with_webview(move |native| {
+                // Infer the PWSTR ABI type from WebView2's own windows-core version.
+                let mut pointer = Default::default();
+                let version = unsafe {
+                    let result = native.environment().BrowserVersionString(&mut pointer);
+                    let value = if result.is_ok() && !pointer.is_null() {
+                        pointer.to_string().ok()
+                    } else {
+                        None
+                    };
+                    windows::Win32::System::Com::CoTaskMemFree(Some(pointer.0.cast()));
+                    value
                 };
-                windows::Win32::System::Com::CoTaskMemFree(Some(pointer.0.cast()));
-                value
-            };
-            let _ = version_send.send(version);
-        })
-        .map_err(|_| SafeError::new("VALIDATION_FAILED"))?;
-    let webview_version = version_receive
-        .await
-        .ok()
-        .flatten()
-        .ok_or_else(|| SafeError::new("VALIDATION_FAILED"))?;
+                let _ = version_send.send(version);
+            })
+            .map_err(|_| SafeError::new("VALIDATION_FAILED"))?;
+        version_receive.await.ok().flatten()
+    };
+    #[cfg(not(target_os = "windows"))]
+    let webview_version: Option<String> = None;
+    let webview_version = webview_version.ok_or_else(|| SafeError::new("VALIDATION_FAILED"))?;
     let mut output = serde_json::json!({"pid":std::process::id(),"scenario":scenario,"passed":false,"uiSaveActions":report["uiSaveActions"],"error":report["error"]});
     if report["passed"] == true {
         let workspace = state.service.list_workspaces().await?.remove(0);
@@ -980,6 +1011,7 @@ async fn native_test_report(
             }
         }
     }
+    #[cfg(target_os = "windows")]
     if scenario == "secrets-reopen" && output["passed"] == true {
         vault::WindowsTestVault::new(state.service.dataset_id())?.cleanup()?;
     }
@@ -1134,11 +1166,7 @@ async fn native_isolation_report(
             .as_ref()
             .ok_or_else(|| SafeError::new("ACCESS_DENIED"))?;
         if peer.label() != label
-            || peer.hwnd().map_err(|_| SafeError::new("ACCESS_DENIED"))?
-                != webview
-                    .window()
-                    .hwnd()
-                    .map_err(|_| SafeError::new("ACCESS_DENIED"))?
+            || webview_window_handle(peer)? != window_handle(webview.window())?
         {
             return Err(SafeError::new("ACCESS_DENIED"));
         }
@@ -1281,8 +1309,8 @@ pub fn run() {
         sync_autostart_registration(app.handle(), desktop_settings.autostart_enabled);
         #[cfg(feature="native-test")]
         let isolation_baseline=tauri::async_runtime::block_on(async{let space=service.list_workspaces().await?.remove(0);serde_json::to_string(&service.list_configs(&space.id).await?).map_err(|_|SafeError::new("VALIDATION_FAILED"))})?;
-        let vault:Arc<dyn vault::VaultPort>=Arc::new(vault::WindowsCredentialVault);
-        #[cfg(feature="native-test")]
+        let vault:Arc<dyn vault::VaultPort>=Arc::new(vault::PlatformVault);
+        #[cfg(all(feature="native-test", target_os = "windows"))]
         let vault:Arc<dyn vault::VaultPort>=if std::env::var_os("CONFIGCENTER_NATIVE_DATASET").is_some(){Arc::new(vault::WindowsTestVault::new(service.dataset_id())?)}else{vault};
         #[cfg(feature="native-test")]
         let vault:Arc<dyn vault::VaultPort>=match std::env::var("CONFIGCENTER_NATIVE_SCENARIO").as_deref(){

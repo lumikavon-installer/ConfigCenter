@@ -3,6 +3,7 @@ use crate::domain::SafeError;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use zeroize::Zeroizing;
+#[cfg(target_os = "windows")]
 use windows::{core::{PCWSTR,PWSTR},Win32::{Foundation::{ERROR_ACCESS_DENIED,ERROR_NOT_FOUND},Security::Credentials::*}};
 
 #[derive(Clone,Copy,PartialEq,Eq,Debug)]
@@ -25,6 +26,23 @@ pub trait VaultPort:Send+Sync {
     fn read(&self,target:&str)->Result<Zeroizing<Vec<u8>>,VaultError>;
     fn write(&self,target:&str,blob:&[u8])->Result<(),VaultError>;
 }
+/// Production vault selection. Windows uses the OS Credential Manager; every
+/// other platform has no OS root-key store and therefore fails closed.
+#[cfg(target_os = "windows")]
+pub struct PlatformVault;
+#[cfg(target_os = "windows")]
+impl VaultPort for PlatformVault {
+    fn read(&self,target:&str)->Result<Zeroizing<Vec<u8>>,VaultError>{WindowsCredentialVault.read(target)}
+    fn write(&self,target:&str,blob:&[u8])->Result<(),VaultError>{WindowsCredentialVault.write(target,blob)}
+}
+#[cfg(not(target_os = "windows"))]
+pub struct PlatformVault;
+#[cfg(not(target_os = "windows"))]
+impl VaultPort for PlatformVault {
+    fn read(&self,_:&str)->Result<Zeroizing<Vec<u8>>,VaultError>{Err(VaultError::Unavailable)}
+    fn write(&self,_:&str,_:&[u8])->Result<(),VaultError>{Err(VaultError::Unavailable)}
+}
+#[cfg(target_os = "windows")]
 pub struct WindowsCredentialVault;
 #[cfg(feature="native-test")]
 pub struct FaultVault(pub VaultError);
@@ -34,28 +52,32 @@ impl VaultPort for FaultVault {
     fn write(&self,_:&str,_:&[u8])->Result<(),VaultError>{Err(self.0)}
 }
 /// Explicit native-test namespace. Never included in default production builds.
-#[cfg(feature="native-test")]
+#[cfg(all(feature="native-test", target_os = "windows"))]
 pub struct WindowsTestVault {target:String}
-#[cfg(feature="native-test")]
+#[cfg(all(feature="native-test", target_os = "windows"))]
 impl WindowsTestVault {
     pub fn new(dataset:&str)->Result<Self,SafeError>{if !crate::domain::valid_id(dataset){return Err(SafeError::new("ACCESS_DENIED"));}Ok(Self{target:format!("xyz.131494.configcenter/test/{dataset}")})}
     pub fn cleanup(&self)->Result<(),VaultError>{WindowsCredentialVault.delete_owned(&self.target)}
 }
-#[cfg(feature="native-test")]
+#[cfg(all(feature="native-test", target_os = "windows"))]
 impl VaultPort for WindowsTestVault {
     fn read(&self,_:&str)->Result<Zeroizing<Vec<u8>>,VaultError>{WindowsCredentialVault.read(&self.target)}
     fn write(&self,_:&str,value:&[u8])->Result<(),VaultError>{WindowsCredentialVault.write(&self.target,value)}
 }
+#[cfg(target_os = "windows")]
 fn wide(target:&str)->Result<Vec<u16>,VaultError>{
     if target.is_empty()||target.contains('\0')||target.encode_utf16().count()>256{return Err(VaultError::Malformed);}
     Ok(target.encode_utf16().chain(Some(0)).collect())
 }
+#[cfg(target_os = "windows")]
 fn native_error(error:windows::core::Error)->VaultError {
     if error.code()==ERROR_NOT_FOUND.to_hresult(){VaultError::NotFound}
     else if error.code()==ERROR_ACCESS_DENIED.to_hresult(){VaultError::Denied}
     else{VaultError::Unavailable}
 }
+#[cfg(target_os = "windows")]
 struct OwnedCredential(*mut CREDENTIALW);
+#[cfg(target_os = "windows")]
 impl Drop for OwnedCredential {fn drop(&mut self){
     // CredReadW allocates one native block; never free any interior pointer.
     unsafe {
@@ -67,6 +89,7 @@ impl Drop for OwnedCredential {fn drop(&mut self){
         CredFree(self.0.cast());
     }
 }}
+#[cfg(target_os = "windows")]
 impl VaultPort for WindowsCredentialVault {
     fn read(&self,target:&str)->Result<Zeroizing<Vec<u8>>,VaultError>{
         let target=wide(target)?;let mut pointer=std::ptr::null_mut();
@@ -86,6 +109,7 @@ impl VaultPort for WindowsCredentialVault {
         unsafe{CredWriteW(&credential,0)}.map_err(native_error)
     }
 }
+#[cfg(target_os = "windows")]
 impl WindowsCredentialVault {
     // Test cleanup accepts only the explicitly owned random test namespace.
     pub fn delete_owned(&self,target:&str)->Result<(),VaultError>{

@@ -4,6 +4,7 @@
 /src-tauri/target-*/
 /src-tauri/gen/
 /.codebase-memory/
+/.commandcode/
 tauri-dev.log
 /artifacts/
 /release-assets/
