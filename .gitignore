@@ -6,6 +6,7 @@
 /.codebase-memory/
 tauri-dev.log
 /artifacts/
+/release-assets/
 /.gsd/
 /.planning/milestone.lock
 *.tsbuildinfo
