@@ -35,7 +35,7 @@ fn canary_scanner_detects_each_encoding_and_accepts_clean_output() {
         &canary
     ));
 }
-const MAIN: [&str; 24] = [
+const MAIN: [&str; 26] = [
     "list_workspaces",
     "get_workspace",
     "create_workspace",
@@ -45,6 +45,7 @@ const MAIN: [&str; 24] = [
     "read_config",
     "create_config",
     "update_config",
+    "delete_config",
     "get_local_http_status",
     "start_local_http_interface",
     "stop_local_http_interface",
@@ -56,10 +57,11 @@ const MAIN: [&str; 24] = [
     "show_context_menu",
     "get_desktop_settings",
     "update_desktop_settings",
-    "set_lock_password",
-    "unlock_app",
-    "lock_app",
-    "record_activity",
+    "get_access_token",
+    "update_access_token",
+    "export_configs",
+    "preview_import",
+    "commit_import",
 ];
 const PRIVATE: [&str; 3] = [
     "claim_secret_request",
@@ -156,13 +158,9 @@ fn test_drivers_are_compile_gated_and_fixture_is_not_a_default_binary() {
     assert!(!include_str!("../capabilities/main.json").contains("native-test"));
     assert!(!include_str!("../capabilities/secret-entry.json").contains("native-test"));
     let source: String = include_str!("../src/lib.rs").chars().filter(|character|!character.is_whitespace()).collect();
-    assert_eq!(source.matches(".emit(").count(), 2);
+    assert_eq!(source.matches(".emit(").count(), 1);
     assert!(
         source.contains(".emit(\"configcenter:close-requested\",())"),
         "close request uses a constant unit payload"
-    );
-    assert!(
-        source.contains(".emit(\"configcenter:locked\",())"),
-        "lock notification uses a constant unit payload"
     );
 }

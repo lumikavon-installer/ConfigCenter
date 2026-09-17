@@ -49,8 +49,19 @@ enum WriteCommand {
         oneshot::Sender<Result<Workspace, SafeError>>,
     ),
     DeleteWorkspace(String, Instant, oneshot::Sender<Result<(), SafeError>>),
-    DesktopSettings(bool, u32, Instant, oneshot::Sender<Result<(), SafeError>>),
-    PasswordVerifier(String, Instant, oneshot::Sender<Result<(), SafeError>>),
+    DeleteConfig(DeleteConfigRequest, Instant, oneshot::Sender<Result<(), SafeError>>),
+    DesktopSettings(
+        bool,
+        bool,
+        Instant,
+        oneshot::Sender<Result<(), SafeError>>,
+    ),
+    Import(
+        Vec<(String, String)>,
+        Vec<(SaveRequest, bool)>,
+        Instant,
+        oneshot::Sender<Result<(), SafeError>>,
+    ),
     Shutdown(oneshot::Sender<()>),
 }
 #[derive(Clone)]
@@ -131,19 +142,34 @@ impl ConfigService {
                         };
                         let _ = response.send(result);
                     }
-                    WriteCommand::DesktopSettings(close_to_tray, timeout, deadline, response) => {
+                    WriteCommand::DeleteConfig(request, deadline, response) => {
                         let result = if Instant::now() > deadline {
                             Err(SafeError::new("DB_BUSY"))
                         } else {
-                            writer.update_desktop_settings(close_to_tray, timeout).await
+                            writer.delete_config(&request).await
                         };
                         let _ = response.send(result);
                     }
-                    WriteCommand::PasswordVerifier(verifier, deadline, response) => {
+                    WriteCommand::DesktopSettings(
+                        close_to_tray,
+                        autostart_enabled,
+                        deadline,
+                        response,
+                    ) => {
                         let result = if Instant::now() > deadline {
                             Err(SafeError::new("DB_BUSY"))
                         } else {
-                            writer.update_password_verifier(verifier).await
+                            writer
+                                .update_desktop_settings(close_to_tray, autostart_enabled)
+                                .await
+                        };
+                        let _ = response.send(result);
+                    }
+                    WriteCommand::Import(workspaces, items, deadline, response) => {
+                        let result = if Instant::now() > deadline {
+                            Err(SafeError::new("DB_BUSY"))
+                        } else {
+                            writer.import_batch(workspaces, items).await
                         };
                         let _ = response.send(result);
                     }
@@ -363,6 +389,27 @@ impl ConfigService {
             .await
             .map_err(|_| SafeError::new("OUTCOME_UNKNOWN"))?
     }
+    pub async fn delete_config(&self, request: DeleteConfigRequest) -> Result<(), SafeError> {
+        validate_delete(&request)?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let (response, result) = oneshot::channel();
+        let guard =
+            tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), self.sender.lock())
+                .await
+                .map_err(|_| SafeError::new("DB_BUSY"))?;
+        let sender = guard.as_ref().ok_or_else(|| SafeError::new("CLOSED"))?;
+        tokio::time::timeout_at(
+            tokio::time::Instant::from_std(deadline),
+            sender.send(WriteCommand::DeleteConfig(request, deadline, response)),
+        )
+        .await
+        .map_err(|_| SafeError::new("DB_BUSY"))?
+        .map_err(|_| SafeError::new("CLOSED"))?;
+        drop(guard);
+        result
+            .await
+            .map_err(|_| SafeError::new("OUTCOME_UNKNOWN"))?
+    }
     pub async fn get_workspace(&self, id: &str) -> Result<Option<Workspace>, SafeError> {
         if !valid_id(id) {
             return Err(SafeError::new("VALIDATION_FAILED"));
@@ -571,11 +618,8 @@ impl ConfigService {
     pub async fn update_desktop_settings(
         &self,
         close_to_tray: bool,
-        timeout: u32,
+        autostart_enabled: bool,
     ) -> Result<(), SafeError> {
-        if !(60..=86_400).contains(&timeout) {
-            return Err(SafeError::new("VALIDATION_FAILED"));
-        }
         let deadline = Instant::now() + Duration::from_secs(10);
         let (response, result) = oneshot::channel();
         let guard = self.sender.lock().await;
@@ -584,7 +628,7 @@ impl ConfigService {
             tokio::time::Instant::from_std(deadline),
             sender.send(WriteCommand::DesktopSettings(
                 close_to_tray,
-                timeout,
+                autostart_enabled,
                 deadline,
                 response,
             )),
@@ -597,14 +641,114 @@ impl ConfigService {
             .await
             .map_err(|_| SafeError::new("OUTCOME_UNKNOWN"))?
     }
-    pub async fn update_password_verifier(&self, verifier: String) -> Result<(), SafeError> {
+    pub async fn export_timestamp(&self) -> Result<String, SafeError> {
+        self.repository.utc_timestamp().await
+    }
+    pub async fn export_archive(&self) -> Result<ExportedArchive, SafeError> {
+        let exported_at = self.repository.utc_timestamp().await?;
+        let workspaces = self.repository.list_workspaces().await?;
+        let spaces_count = workspaces.len();
+        let mut configs_count = 0_usize;
+        let mut redacted_count = 0_usize;
+        let mut spaces = Vec::with_capacity(spaces_count);
+        for workspace in workspaces {
+            let mut configs = Vec::new();
+            for view in self.repository.list_configs(&workspace.id).await? {
+                configs_count += 1;
+                let (body, redacted) = export_body(&view)?;
+                if redacted {
+                    redacted_count += 1;
+                }
+                configs.push(crate::archive::ExportConfig {
+                    name: view.name,
+                    format: view.format,
+                    body,
+                    redacted,
+                });
+            }
+            spaces.push(crate::archive::ExportSpace {
+                name: workspace.name,
+                configs,
+            });
+        }
+        let bytes = crate::archive::encode(&crate::archive::Export { exported_at, spaces })?;
+        Ok(ExportedArchive {
+            bytes,
+            spaces: spaces_count,
+            configs: configs_count,
+            redacted: redacted_count,
+        })
+    }
+    /// Parses the archive and plans the import against current data. Planning is
+    /// read-only: no database state changes before an explicit commit.
+    pub async fn preview_import(&self, bytes: &[u8]) -> Result<ImportPlanView, SafeError> {
+        let document = crate::archive::parse(bytes)?;
+        Ok(self.plan_import(bytes, &document).await?.view)
+    }
+    /// Re-plans and writes the whole archive in one transaction. Blocked items
+    /// (a local config that gained secret references) are reported, not written;
+    /// any other failure rolls back every item.
+    pub async fn commit_import(&self, bytes: &[u8]) -> Result<ImportResultView, SafeError> {
+        let document = crate::archive::parse(bytes)?;
+        let plan = self.plan_import(bytes, &document).await?;
+        let mut new_workspaces = Vec::new();
+        let mut items = Vec::new();
+        for space in &plan.spaces {
+            let workspace_id = match &space.workspace_id {
+                Some(id) => id.clone(),
+                None => {
+                    new_workspaces.push((space.generated_id.clone(), space.name.clone()));
+                    space.generated_id.clone()
+                }
+            };
+            for item in &space.configs {
+                if item.action == "blocked" {
+                    continue;
+                }
+                let mut request = SaveRequest {
+                    workspace_id: workspace_id.clone(),
+                    config_id: item.config_id.clone(),
+                    name: item.config.name.clone(),
+                    format: item.config.format.clone(),
+                    body: item.config.body.clone(),
+                    expected_revision: item.expected_revision.clone(),
+                    correlation_id: item.correlation_id.clone(),
+                };
+                if item.action == "replace" {
+                    validate_update(&mut request)?;
+                } else {
+                    validate_create(&mut request)?;
+                }
+                items.push((request, item.action == "replace"));
+            }
+        }
+        if !new_workspaces.is_empty() || !items.is_empty() {
+            self.submit_import(new_workspaces, items).await?;
+        }
+        Ok(ImportResultView {
+            created: plan.view.counts.created,
+            replaced: plan.view.counts.replaced,
+            blocked: plan.view.counts.blocked,
+            spaces_created: plan.view.counts.spaces_created,
+            redacted: plan.view.counts.redacted,
+            items: plan.view.spaces,
+        })
+    }
+    async fn submit_import(
+        &self,
+        workspaces: Vec<(String, String)>,
+        items: Vec<(SaveRequest, bool)>,
+    ) -> Result<(), SafeError> {
         let deadline = Instant::now() + Duration::from_secs(10);
         let (response, result) = oneshot::channel();
-        let guard = self.sender.lock().await;
+        let guard =
+            tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), self.sender.lock())
+                .await
+                .map_err(|_| SafeError::new("DB_BUSY"))?;
         let sender = guard.as_ref().ok_or_else(|| SafeError::new("CLOSED"))?;
         tokio::time::timeout_at(
             tokio::time::Instant::from_std(deadline),
-            sender.send(WriteCommand::PasswordVerifier(verifier, deadline, response)),
+            sender.send(WriteCommand::Import(workspaces, items, deadline, response)),
         )
         .await
         .map_err(|_| SafeError::new("DB_BUSY"))?
@@ -614,6 +758,105 @@ impl ConfigService {
             .await
             .map_err(|_| SafeError::new("OUTCOME_UNKNOWN"))?
     }
+    async fn plan_import(
+        &self,
+        bytes: &[u8],
+        document: &crate::archive::ArchiveDocument,
+    ) -> Result<ImportPlan, SafeError> {
+        let workspaces = self.repository.list_workspaces().await?;
+        let mut counts = ImportCountsView {
+            spaces: document.spaces.len(),
+            spaces_created: 0,
+            created: 0,
+            replaced: 0,
+            blocked: 0,
+            redacted: document.redacted,
+        };
+        let mut planned_spaces = Vec::with_capacity(document.spaces.len());
+        let mut space_views = Vec::with_capacity(document.spaces.len());
+        for space in &document.spaces {
+            let existing = workspaces
+                .iter()
+                .find(|workspace| workspace.name == space.name);
+            if existing.is_none() {
+                counts.spaces_created += 1;
+            }
+            let mut planned_configs = Vec::with_capacity(space.configs.len());
+            let mut config_views = Vec::with_capacity(space.configs.len());
+            for config in &space.configs {
+                let (action, reason, expected_revision, config_id) = match existing {
+                    None => ("create", None, None, new_id()?),
+                    Some(workspace) => {
+                        match self
+                            .repository
+                            .read_by_space_and_name(&workspace.id, &config.name)
+                            .await?
+                        {
+                            None => ("create", None, None, new_id()?),
+                            Some(view) => {
+                                let blocked = view.format == "json"
+                                    && !crate::secrets::references(&view.body)
+                                        .map_err(|_| SafeError::new("STORAGE_CORRUPT"))?
+                                        .is_empty();
+                                if blocked {
+                                    (
+                                        "blocked",
+                                        Some(
+                                            "现有配置包含秘密引用，导入不会覆盖；请先移除引用后重试。"
+                                                .into(),
+                                        ),
+                                        None,
+                                        view.config_id,
+                                    )
+                                } else {
+                                    ("replace", None, Some(view.revision_id), view.config_id)
+                                }
+                            }
+                        }
+                    }
+                };
+                match action {
+                    "create" => counts.created += 1,
+                    "replace" => counts.replaced += 1,
+                    _ => counts.blocked += 1,
+                }
+                let correlation_id = new_id()?;
+                config_views.push(ImportConfigView {
+                    name: config.name.clone(),
+                    format: config.format.clone(),
+                    action: action.into(),
+                    reason: reason.clone(),
+                });
+                planned_configs.push(PlannedConfig {
+                    config: config.clone(),
+                    action,
+                    expected_revision,
+                    config_id,
+                    correlation_id,
+                });
+            }
+            space_views.push(ImportSpaceView {
+                name: space.name.clone(),
+                action: if existing.is_some() { "existing" } else { "create" }.into(),
+                configs: config_views,
+            });
+            planned_spaces.push(PlannedSpace {
+                name: space.name.clone(),
+                workspace_id: existing.map(|workspace| workspace.id.clone()),
+                generated_id: new_id()?,
+                configs: planned_configs,
+            });
+        }
+        Ok(ImportPlan {
+            view: ImportPlanView {
+                sha256: content_hash_bytes(bytes),
+                bytes: bytes.len() as u64,
+                spaces: space_views,
+                counts,
+            },
+            spaces: planned_spaces,
+        })
+    }
     pub async fn close(&self) {
         let sender = self.sender.lock().await.take();
         if let Some(sender) = sender {
@@ -622,6 +865,45 @@ impl ConfigService {
             let _ = result.await;
         }
     }
+}
+
+pub struct ExportedArchive {
+    pub bytes: Vec<u8>,
+    pub spaces: usize,
+    pub configs: usize,
+    pub redacted: usize,
+}
+struct PlannedConfig {
+    config: crate::archive::ArchiveConfig,
+    action: &'static str,
+    expected_revision: Option<String>,
+    config_id: String,
+    correlation_id: String,
+}
+struct PlannedSpace {
+    name: String,
+    workspace_id: Option<String>,
+    generated_id: String,
+    configs: Vec<PlannedConfig>,
+}
+struct ImportPlan {
+    view: ImportPlanView,
+    spaces: Vec<PlannedSpace>,
+}
+fn export_body(view: &ConfigView) -> Result<(String, bool), SafeError> {
+    if view.format != "json" {
+        return Ok((view.body.clone(), false));
+    }
+    let references =
+        crate::secrets::references(&view.body).map_err(|_| SafeError::new("STORAGE_CORRUPT"))?;
+    if references.is_empty() {
+        return Ok((view.body.clone(), false));
+    }
+    let tree: serde_json::Value =
+        serde_json::from_str(&view.body).map_err(|_| SafeError::new("STORAGE_CORRUPT"))?;
+    let redacted = serde_json::to_string_pretty(&redact_secret_references(tree))
+        .map_err(|_| SafeError::new("STORAGE_CORRUPT"))?;
+    Ok((redacted, true))
 }
 
 #[cfg(test)]

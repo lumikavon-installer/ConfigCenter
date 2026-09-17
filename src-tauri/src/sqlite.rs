@@ -92,8 +92,7 @@ pub struct SqliteRepository {
 #[derive(Clone)]
 pub(crate) struct StoredDesktopSettings {
     pub close_to_tray: bool,
-    pub idle_timeout_seconds: u32,
-    pub password_verifier: Option<String>,
+    pub autostart_enabled: bool,
 }
 pub(crate) struct StoredKeyset {
     pub id: String,
@@ -498,17 +497,68 @@ impl SqliteRepository {
             }
         }
     }
+    pub async fn delete_config(&self, request: &DeleteConfigRequest) -> Result<(), SafeError> {
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(db_error)?;
+        let result = async {
+            let current: Option<String> = sqlx::query_scalar(
+                "SELECT current_revision_id FROM configs WHERE id=? AND workspace_id=? AND dataset_id=? AND deleted_at IS NULL",
+            )
+            .bind(&request.config_id)
+            .bind(&request.workspace_id)
+            .bind(&self.dataset_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_error)?;
+            let Some(current) = current else {
+                return Err(SafeError::new("NOT_FOUND"));
+            };
+            if current != request.expected_revision {
+                return Err(SafeError::conflict(
+                    Some(request.expected_revision.clone()),
+                    Some(current),
+                ));
+            }
+            let deleted = sqlx::query(
+                "UPDATE configs SET deleted_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),deleted_name=name,name=char(31)||id WHERE id=? AND workspace_id=? AND current_revision_id=? AND deleted_at IS NULL",
+            )
+            .bind(&request.config_id)
+            .bind(&request.workspace_id)
+            .bind(&current)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+            if deleted.rows_affected() != 1 {
+                return Err(SafeError::new("REVISION_CONFLICT"));
+            }
+            Ok(())
+        }
+        .await;
+        match result {
+            Ok(()) => {
+                tx.commit().await.map_err(db_error)?;
+                Ok(())
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                Err(error)
+            }
+        }
+    }
     pub async fn list_configs(&self, space: &str) -> Result<Vec<ConfigView>, SafeError> {
-        sqlx::query("SELECT c.dataset_id,c.workspace_id,c.id AS config_id,c.name,c.content_format AS format,r.body,r.id AS revision_id,r.parent_revision_id,r.body_hash,c.created_at FROM configs c JOIN config_revisions r ON r.id=c.current_revision_id WHERE c.workspace_id=? ORDER BY c.name COLLATE BINARY").bind(space).fetch_all(&self.pool).await.map_err(db_error)?.iter().map(view).collect()
+        sqlx::query("SELECT c.dataset_id,c.workspace_id,c.id AS config_id,c.name,c.content_format AS format,r.body,r.id AS revision_id,r.parent_revision_id,r.body_hash,c.created_at FROM configs c JOIN config_revisions r ON r.id=c.current_revision_id WHERE c.workspace_id=? AND c.deleted_at IS NULL ORDER BY c.name COLLATE BINARY").bind(space).fetch_all(&self.pool).await.map_err(db_error)?.iter().map(view).collect()
     }
     pub async fn read(&self, space: &str, id: &str) -> Result<Option<ConfigView>, SafeError> {
-        sqlx::query("SELECT c.dataset_id,c.workspace_id,c.id AS config_id,c.name,c.content_format AS format,r.body,r.id AS revision_id,r.parent_revision_id,r.body_hash,c.created_at FROM configs c JOIN config_revisions r ON r.id=c.current_revision_id WHERE c.workspace_id=? AND c.id=?").bind(space).bind(id).fetch_optional(&self.pool).await.map_err(db_error)?.as_ref().map(view).transpose()
+        sqlx::query("SELECT c.dataset_id,c.workspace_id,c.id AS config_id,c.name,c.content_format AS format,r.body,r.id AS revision_id,r.parent_revision_id,r.body_hash,c.created_at FROM configs c JOIN config_revisions r ON r.id=c.current_revision_id WHERE c.workspace_id=? AND c.id=? AND c.deleted_at IS NULL").bind(space).bind(id).fetch_optional(&self.pool).await.map_err(db_error)?.as_ref().map(view).transpose()
     }
     pub async fn read_by_id(&self, id: &str) -> Result<Option<ConfigView>, SafeError> {
-        sqlx::query("SELECT c.dataset_id,c.workspace_id,c.id AS config_id,c.name,c.content_format AS format,r.body,r.id AS revision_id,r.parent_revision_id,r.body_hash,c.created_at FROM configs c JOIN config_revisions r ON r.id=c.current_revision_id WHERE c.id=?").bind(id).fetch_optional(&self.pool).await.map_err(db_error)?.as_ref().map(view).transpose()
+        sqlx::query("SELECT c.dataset_id,c.workspace_id,c.id AS config_id,c.name,c.content_format AS format,r.body,r.id AS revision_id,r.parent_revision_id,r.body_hash,c.created_at FROM configs c JOIN config_revisions r ON r.id=c.current_revision_id WHERE c.id=? AND c.deleted_at IS NULL").bind(id).fetch_optional(&self.pool).await.map_err(db_error)?.as_ref().map(view).transpose()
     }
     pub async fn read_by_space_and_name(&self, space: &str, name: &str) -> Result<Option<ConfigView>, SafeError> {
-        sqlx::query("SELECT c.dataset_id,c.workspace_id,c.id AS config_id,c.name,c.content_format AS format,r.body,r.id AS revision_id,r.parent_revision_id,r.body_hash,c.created_at FROM configs c JOIN config_revisions r ON r.id=c.current_revision_id WHERE c.workspace_id=? AND c.name=?").bind(space).bind(name).fetch_optional(&self.pool).await.map_err(db_error)?.as_ref().map(view).transpose()
+        sqlx::query("SELECT c.dataset_id,c.workspace_id,c.id AS config_id,c.name,c.content_format AS format,r.body,r.id AS revision_id,r.parent_revision_id,r.body_hash,c.created_at FROM configs c JOIN config_revisions r ON r.id=c.current_revision_id WHERE c.workspace_id=? AND c.name=? AND c.deleted_at IS NULL").bind(space).bind(name).fetch_optional(&self.pool).await.map_err(db_error)?.as_ref().map(view).transpose()
     }
     pub async fn create(&self, request: SaveRequest) -> Result<ConfigView, SafeError> {
         self.save_checked(request, false).await
@@ -564,7 +614,7 @@ impl SqliteRepository {
         let result=async {
         if prepared.is_none(){
             let proposed=if request.format=="json"{crate::secrets::references(&request.body)?}else{std::collections::HashMap::new()};
-            let old=sqlx::query("SELECT c.content_format,r.body FROM config_revisions r JOIN configs c ON c.current_revision_id=r.id WHERE c.id=? AND c.workspace_id=? AND c.dataset_id=?").bind(&request.config_id).bind(&request.workspace_id).bind(&self.dataset_id).fetch_optional(&mut *tx).await.map_err(db_error)?;
+            let old=sqlx::query("SELECT c.content_format,r.body FROM config_revisions r JOIN configs c ON c.current_revision_id=r.id WHERE c.id=? AND c.workspace_id=? AND c.dataset_id=? AND c.deleted_at IS NULL").bind(&request.config_id).bind(&request.workspace_id).bind(&self.dataset_id).fetch_optional(&mut *tx).await.map_err(db_error)?;
             let previous=match old {Some(row) if row.try_get::<String,_>("content_format").map_err(db_error)?=="json"=>crate::secrets::references(&row.try_get::<String,_>("body").map_err(db_error)?)?,_=>std::collections::HashMap::new()};
             if proposed!=previous{return Err(SafeError::new("SECRET_BOUNDARY"));}
         }
@@ -584,7 +634,7 @@ impl SqliteRepository {
         let reused:i64=sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE dataset_id=? AND config_id=? AND correlation_id=?").bind(&self.dataset_id).bind(&request.config_id).bind(&request.correlation_id).fetch_one(&mut *tx).await.map_err(db_error)?;
         if reused!=0{return Err(SafeError::new("OPERATION_REUSED"));}
         let parent=if update {
-            let current:Option<String>=sqlx::query_scalar("SELECT current_revision_id FROM configs WHERE id=? AND workspace_id=? AND dataset_id=?").bind(&request.config_id).bind(&request.workspace_id).bind(&self.dataset_id).fetch_optional(&mut *tx).await.map_err(db_error)?;
+            let current:Option<String>=sqlx::query_scalar("SELECT current_revision_id FROM configs WHERE id=? AND workspace_id=? AND dataset_id=? AND deleted_at IS NULL").bind(&request.config_id).bind(&request.workspace_id).bind(&self.dataset_id).fetch_optional(&mut *tx).await.map_err(db_error)?;
             if current.is_none()||current!=request.expected_revision{return Err(SafeError::conflict(request.expected_revision.clone(),current));}
             let changed=sqlx::query("UPDATE configs SET name=?,content_format=?,current_revision_id=? WHERE id=? AND workspace_id=? AND current_revision_id=?").bind(&request.name).bind(&request.format).bind(&revision).bind(&request.config_id).bind(&request.workspace_id).bind(&current).execute(&mut *tx).await.map_err(db_error)?;
             if changed.rows_affected()!=1{return Err(SafeError::new("REVISION_CONFLICT"));}current
@@ -632,6 +682,157 @@ impl SqliteRepository {
             }
         }
     }
+    /// One transaction for a whole archive: newly named spaces are created and every
+    /// item is committed as an ordinary immutable revision. Any failure rolls back
+    /// the entire batch, so an interrupted import is never partially visible.
+    pub(crate) async fn import_batch(
+        &self,
+        workspaces: Vec<(String, String)>,
+        items: Vec<(SaveRequest, bool)>,
+    ) -> Result<(), SafeError> {
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(db_error)?;
+        let result = async {
+            for (id, name) in &workspaces {
+                sqlx::query("INSERT INTO workspaces(id,name) VALUES(?,?)")
+                    .bind(id)
+                    .bind(name)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(workspace_db_error)?;
+            }
+            for (request, update) in &items {
+                if !valid_id(&request.workspace_id)
+                    || !valid_id(&request.config_id)
+                    || !valid_id(&request.correlation_id)
+                {
+                    return Err(SafeError::new("VALIDATION_FAILED"));
+                }
+                sqlx::query("INSERT INTO operation_claims(dataset_id,workspace_id,config_id,correlation_id) VALUES(?,?,?,?)")
+                    .bind(&self.dataset_id)
+                    .bind(&request.workspace_id)
+                    .bind(&request.config_id)
+                    .bind(&request.correlation_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|error| {
+                        if error
+                            .as_database_error()
+                            .is_some_and(|db| db.is_unique_violation())
+                        {
+                            SafeError::new("OPERATION_REUSED")
+                        } else {
+                            db_error(error)
+                        }
+                    })?;
+                if *update {
+                    let current = sqlx::query("SELECT c.content_format,c.current_revision_id,r.body FROM config_revisions r JOIN configs c ON c.current_revision_id=r.id WHERE c.id=? AND c.workspace_id=? AND c.dataset_id=? AND c.deleted_at IS NULL")
+                        .bind(&request.config_id)
+                        .bind(&request.workspace_id)
+                        .bind(&self.dataset_id)
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .map_err(db_error)?;
+                    let Some(row) = current else {
+                        return Err(SafeError::conflict(request.expected_revision.clone(), None));
+                    };
+                    let revision: String = row.try_get("current_revision_id").map_err(db_error)?;
+                    if request.expected_revision.as_deref() != Some(revision.as_str()) {
+                        return Err(SafeError::conflict(
+                            request.expected_revision.clone(),
+                            Some(revision),
+                        ));
+                    }
+                    let format: String = row.try_get("content_format").map_err(db_error)?;
+                    let body: String = row.try_get("body").map_err(db_error)?;
+                    if format == "json" && !crate::secrets::references(&body)?.is_empty() {
+                        return Err(SafeError::new("SECRET_BOUNDARY"));
+                    }
+                } else {
+                    let existing: i64 = sqlx::query_scalar("SELECT count(*) FROM workspaces WHERE id=?")
+                        .bind(&request.workspace_id)
+                        .fetch_one(&mut *tx)
+                        .await
+                        .map_err(db_error)?;
+                    if existing != 1 {
+                        return Err(SafeError::new("WORKSPACE_NOT_FOUND"));
+                    }
+                }
+                let revision = new_id()?;
+                let hash = content_hash(&request.body);
+                let parent = if *update {
+                    let changed = sqlx::query("UPDATE configs SET name=?,content_format=?,current_revision_id=? WHERE id=? AND workspace_id=? AND current_revision_id=?")
+                        .bind(&request.name)
+                        .bind(&request.format)
+                        .bind(&revision)
+                        .bind(&request.config_id)
+                        .bind(&request.workspace_id)
+                        .bind(request.expected_revision.as_deref())
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(db_error)?;
+                    if changed.rows_affected() != 1 {
+                        return Err(SafeError::new("REVISION_CONFLICT"));
+                    }
+                    request.expected_revision.clone()
+                } else {
+                    sqlx::query("INSERT INTO configs(id,dataset_id,workspace_id,name,format,content_format,current_revision_id) VALUES(?,?,?,?,'json',?,?)")
+                        .bind(&request.config_id)
+                        .bind(&self.dataset_id)
+                        .bind(&request.workspace_id)
+                        .bind(&request.name)
+                        .bind(&request.format)
+                        .bind(&revision)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(db_error)?;
+                    None
+                };
+                sqlx::query("INSERT INTO config_revisions(id,config_id,parent_revision_id,body,body_hash) VALUES(?,?,?,?,?)")
+                    .bind(&revision)
+                    .bind(&request.config_id)
+                    .bind(&parent)
+                    .bind(&request.body)
+                    .bind(&hash)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db_error)?;
+                sqlx::query("INSERT INTO audit_events(id,dataset_id,config_id,correlation_id,revision_id,parent_revision_id,body_hash,actor,action,result,source) VALUES(?,?,?,?,?,?,?,'desktop',?,'committed','application')")
+                    .bind(new_id()?)
+                    .bind(&self.dataset_id)
+                    .bind(&request.config_id)
+                    .bind(&request.correlation_id)
+                    .bind(&revision)
+                    .bind(&parent)
+                    .bind(&hash)
+                    .bind(if *update { "update" } else { "create" })
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db_error)?;
+            }
+            Ok(())
+        }
+        .await;
+        match result {
+            Ok(()) => {
+                tx.commit().await.map_err(db_error)?;
+                Ok(())
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                Err(error)
+            }
+        }
+    }
+    pub async fn utc_timestamp(&self) -> Result<String, SafeError> {
+        sqlx::query_scalar("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db_error)
+    }
     pub async fn find_save_receipt(
         &self,
         space: &str,
@@ -666,26 +867,21 @@ impl SqliteRepository {
         inspect(&mut connection).await.map_err(db_error)
     }
     pub(crate) async fn desktop_settings(&self) -> Result<StoredDesktopSettings, SafeError> {
-        let row=sqlx::query("SELECT close_to_tray,idle_timeout_seconds,password_verifier FROM desktop_settings WHERE singleton=1").fetch_one(&self.pool).await.map_err(db_error)?;
-        let timeout: i64 = row.try_get("idle_timeout_seconds").map_err(db_error)?;
+        let row=sqlx::query("SELECT close_to_tray,autostart_enabled FROM desktop_settings WHERE singleton=1").fetch_one(&self.pool).await.map_err(db_error)?;
         Ok(StoredDesktopSettings {
             close_to_tray: row.try_get::<i64, _>("close_to_tray").map_err(db_error)? != 0,
-            idle_timeout_seconds: timeout
-                .try_into()
-                .map_err(|_| SafeError::new("STORAGE_CORRUPT"))?,
-            password_verifier: row.try_get("password_verifier").map_err(db_error)?,
+            autostart_enabled: row
+                .try_get::<i64, _>("autostart_enabled")
+                .map_err(db_error)?
+                != 0,
         })
     }
     pub async fn update_desktop_settings(
         &self,
         close_to_tray: bool,
-        idle_timeout_seconds: u32,
+        autostart_enabled: bool,
     ) -> Result<(), SafeError> {
-        sqlx::query("UPDATE desktop_settings SET close_to_tray=?,idle_timeout_seconds=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE singleton=1").bind(close_to_tray as i64).bind(i64::from(idle_timeout_seconds)).execute(&self.pool).await.map_err(db_error)?;
-        Ok(())
-    }
-    pub async fn update_password_verifier(&self, verifier: String) -> Result<(), SafeError> {
-        sqlx::query("UPDATE desktop_settings SET password_verifier=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE singleton=1").bind(verifier).execute(&self.pool).await.map_err(db_error)?;
+        sqlx::query("UPDATE desktop_settings SET close_to_tray=?,autostart_enabled=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE singleton=1").bind(close_to_tray as i64).bind(autostart_enabled as i64).execute(&self.pool).await.map_err(db_error)?;
         Ok(())
     }
     pub async fn close(&self) {
@@ -743,6 +939,187 @@ mod format_tests {
             .unwrap()
             .unwrap();
         assert_eq!(reopened.format, "yaml");
+        service.close().await;
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+    use crate::application::ConfigService;
+
+    fn request(space: &str, name: &str, revision: Option<&str>) -> SaveRequest {
+        SaveRequest {
+            workspace_id: space.into(),
+            config_id: new_id().unwrap(),
+            name: name.into(),
+            format: "json".into(),
+            body: "{\"app\":{}}".into(),
+            expected_revision: revision.map(str::to_owned),
+            correlation_id: new_id().unwrap(),
+        }
+    }
+
+    #[tokio::test]
+    async fn import_batch_rolls_back_every_item_on_any_failure() {
+        let directory =
+            std::env::temp_dir().join(format!("configcenter-import-{}", new_id().unwrap()));
+        let service = ConfigService::open(&directory.join("store.sqlite"))
+            .await
+            .unwrap();
+        let space = service.list_workspaces().await.unwrap().remove(0);
+        service
+            .create_config(request(&space.id, "taken", None))
+            .await
+            .unwrap();
+        let error = service
+            .repository
+            .import_batch(
+                Vec::new(),
+                vec![
+                    (request(&space.id, "fresh", None), false),
+                    (request(&space.id, "taken", None), false),
+                ],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "NAME_CONFLICT");
+        assert!(
+            service
+                .read_config_by_space_and_name(&space.id, "fresh")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        service.close().await;
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn import_batch_rejects_stale_revisions_and_keeps_the_newer_body() {
+        let directory =
+            std::env::temp_dir().join(format!("configcenter-import-stale-{}", new_id().unwrap()));
+        let service = ConfigService::open(&directory.join("store.sqlite"))
+            .await
+            .unwrap();
+        let space = service.list_workspaces().await.unwrap().remove(0);
+        let created = service
+            .create_config(request(&space.id, "live", None))
+            .await
+            .unwrap();
+        let stale = created.revision_id.clone();
+        let current = service
+            .update_config(SaveRequest {
+                config_id: created.config_id.clone(),
+                expected_revision: Some(stale.clone()),
+                body: "{\"app\":{\"newer\":true}}".into(),
+                ..request(&space.id, "live", Some(&stale))
+            })
+            .await
+            .unwrap();
+        let error = service
+            .repository
+            .import_batch(
+                Vec::new(),
+                vec![(request(&space.id, "live", Some(&stale)), true)],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "REVISION_CONFLICT");
+        let stored = service
+            .read_config_by_space_and_name(&space.id, "live")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.body, "{\"app\":{\"newer\":true}}");
+        assert_eq!(stored.revision_id, current.revision_id);
+        service.close().await;
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn import_blocks_replacing_a_config_with_secret_references() {
+        let directory =
+            std::env::temp_dir().join(format!("configcenter-import-secret-{}", new_id().unwrap()));
+        let service = ConfigService::open(&directory.join("store.sqlite"))
+            .await
+            .unwrap();
+        let space = service.list_workspaces().await.unwrap().remove(0);
+        let created = service
+            .create_config(request(&space.id, "locked", None))
+            .await
+            .unwrap();
+        // Revisions are immutable; simulate the stored shape of a secret-bound config
+        // by appending a new revision row exactly like the secret pipeline does.
+        let body = format!(
+            "{{\"credential\":{{\"$configcenter.secretRef\":{{\"version\":1,\"id\":\"{}\",\"configId\":\"{}\",\"fieldPath\":\"/credential\",\"keysetId\":\"{}\",\"generation\":1}}}}}}",
+            new_id().unwrap(),
+            created.config_id,
+            new_id().unwrap()
+        );
+        let revision = new_id().unwrap();
+        sqlx::query("INSERT INTO config_revisions(id,config_id,parent_revision_id,body,body_hash) VALUES(?,?,?,?,?)")
+            .bind(&revision)
+            .bind(&created.config_id)
+            .bind(&created.revision_id)
+            .bind(&body)
+            .bind(content_hash(&body))
+            .execute(&service.repository.pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE configs SET current_revision_id=? WHERE id=?")
+            .bind(&revision)
+            .bind(&created.config_id)
+            .execute(&service.repository.pool)
+            .await
+            .unwrap();
+        let exported = service.export_archive().await.unwrap();
+        assert_eq!(exported.redacted, 1);
+        let text = String::from_utf8_lossy(&exported.bytes);
+        assert!(!text.contains("secretRef") && !text.contains(&revision));
+        let document = crate::archive::parse(&exported.bytes).unwrap();
+        assert!(document.spaces[0].configs[0].body.contains("redacted"));
+
+        let preview = service.preview_import(&exported.bytes).await.unwrap();
+        assert_eq!(preview.counts.blocked, 1);
+        assert_eq!(preview.counts.replaced, 0);
+        assert_eq!(
+            preview.spaces[0].configs[0].reason.as_deref(),
+            Some("现有配置包含秘密引用，导入不会覆盖；请先移除引用后重试。")
+        );
+        let result = service.commit_import(&exported.bytes).await.unwrap();
+        assert_eq!(result.blocked, 1);
+        assert_eq!(result.replaced, 0);
+        let stored = service
+            .read_config_by_space_and_name(&space.id, "locked")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(stored.body.contains("secretRef"));
+        service.close().await;
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod desktop_tests {
+    use super::*;
+    use crate::application::ConfigService;
+
+    #[tokio::test]
+    async fn desktop_defaults_are_enabled_and_preferences_persist() {
+        let directory =
+            std::env::temp_dir().join(format!("configcenter-desktop-{}", new_id().unwrap()));
+        let path = directory.join("store.sqlite");
+        let service = ConfigService::open(&path).await.unwrap();
+        let defaults = service.desktop_settings().await.unwrap();
+        assert!(defaults.close_to_tray);
+        assert!(defaults.autostart_enabled);
+        service.update_desktop_settings(false, false).await.unwrap();
+        let stored = service.desktop_settings().await.unwrap();
+        assert!(!stored.close_to_tray);
+        assert!(!stored.autostart_enabled);
         service.close().await;
         std::fs::remove_dir_all(directory).unwrap();
     }

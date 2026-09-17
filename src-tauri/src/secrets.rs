@@ -79,7 +79,7 @@ mod lifecycle_tests {
             let result=task.await.unwrap();
             if race=="epoch" {
                 // Invalidation observed a commit already admitted by its shared permit, so it
-                // waits for the atomic write rather than reporting APP_LOCKED before it lands.
+                // waits for the atomic write rather than reporting staleness before it lands.
                 assert!(result.is_ok());assert!(core.read_config(&request.workspace_id,&request.config_id).await.unwrap().is_some());
                 assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM keysets").fetch_one(&db).await.unwrap(),1);
             }else{
@@ -261,7 +261,7 @@ impl SecretRequestService {
             let mut final_request=request.clone();final_request.body=serde_json::to_string(&tree).map_err(|_|boundary())?;
             validate_reference_json(&final_request.body)?;
             // Once this permit is acquired, invalidation takes the exclusive side and cannot
-            // report the app locked until the final validity check and SQLite commit complete.
+            // report the request stale until the final validity check and SQLite commit complete.
             let _commit_permit=self.commit_gate.clone().read_owned().await;
             {let guard=validity.lock().await;if guard.status!=RequestStatus::Preparing||guard.created.elapsed()>=Duration::from_secs(300)||guard.epoch!=self.epoch.load(Ordering::SeqCst){return Err(SafeError::new("SECRET_STALE"));}}
             let prepared=PreparedSecrets{keyset,wrap,fields:prepared,validity:validity.clone(),epoch:self.epoch.clone(),_commit_permit};

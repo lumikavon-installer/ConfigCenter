@@ -5,8 +5,8 @@ current_phase: 2
 current_phase_name: 日常配置库与编辑历史
 status: "Phase 01 shipped — PR #1"
 stopped_at: Phase 01 complete, ready to plan Phase 2
-last_updated: "2026-09-10T12:00:00Z"
-last_activity: 2026-09-10
+last_updated: "2026-09-15T00:00:00Z"
+last_activity: 2026-09-15
 state_head: 64c73f5
 progress:
   total_phases: 7
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-09-10)
 Phase: 2 — 日常配置库与编辑历史
 Plan: Not started
 Status: Phase 01 shipped — PR #1
-Last activity: 2026-09-11 - Completed quick task 260911-k29: default-on 127.0.0.1:6329 REST switch, full API examples with test button, header h1 removed
+Last activity: 2026-09-15 - Completed quick task 260915-iez: zip import/export in desktop settings and REST API (two-phase preview/commit, single-transaction import, secret-reference redaction). Uncommitted: worktree also carries quick task 260914-7pm (remove app lock password) pending commit.
 
 Progress: Phase 01 plans 4/4 complete; Phase 2 is ready to plan; milestone percentage not calculated (future phases unscoped)
 
@@ -91,6 +91,7 @@ None yet.
 | 260911-t38 | API dialog drops stop buttons and switch, x close top-right, API always on | 2026-09-11 | d2a4042 | [260911-t38-api-dialog-always-on](./quick/260911-t38-api-dialog-always-on/) |
 | 260911-p51 | Query responses return bare content JSON, YAML supports jsonPath field queries | 2026-09-11 | e2dc6be | [260911-p51-bare-content-yaml-field](./quick/260911-p51-bare-content-yaml-field/) |
 | 260911-h63 | Fix API test button via IPC loopback request instead of browser fetch | 2026-09-11 | d211dd5 | [260911-h63-fix-api-test-invoke](./quick/260911-h63-fix-api-test-invoke/) |
+| 260915-iez | Zip 导入导出（桌面设置 + REST API）：两段式预检/提交、单事务导入、秘密引用脱敏；自动化证据全绿，原生对话框真实交互待验收 | 2026-09-15 | pending (uncommitted) | [260915-iez-zip-import-export](./quick/260915-iez-zip-import-export/) |
 
 ## Deferred Items
 

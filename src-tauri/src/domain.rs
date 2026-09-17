@@ -49,6 +49,13 @@ pub struct RenameWorkspaceRequest {
 pub struct DeleteWorkspaceRequest {
     pub workspace_id: String,
 }
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteConfigRequest {
+    pub workspace_id: String,
+    pub config_id: String,
+    pub expected_revision: String,
+}
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RestInterfaceStatus {
@@ -88,31 +95,81 @@ pub struct ReadConfigResult {
 pub struct DesktopSettingsView {
     pub close_to_tray: bool,
     pub autostart_enabled: bool,
-    pub idle_timeout_seconds: u32,
-    pub password_configured: bool,
-    pub locked: bool,
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DesktopSettingsInput {
     pub close_to_tray: bool,
     pub autostart_enabled: bool,
-    pub idle_timeout_seconds: u32,
 }
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PasswordChangeInput {
-    pub current_password: Option<String>,
-    pub new_password: String,
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessTokenView {
+    pub token: String,
+    pub path: String,
 }
-impl Drop for PasswordChangeInput {
-    fn drop(&mut self) {
-        use zeroize::Zeroize;
-        self.new_password.zeroize();
-        if let Some(password) = &mut self.current_password {
-            password.zeroize();
-        }
-    }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportSummaryView {
+    pub path: String,
+    pub spaces: usize,
+    pub configs: usize,
+    pub redacted: usize,
+    pub bytes: u64,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportConfigView {
+    pub name: String,
+    pub format: String,
+    pub action: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportSpaceView {
+    pub name: String,
+    pub action: String,
+    pub configs: Vec<ImportConfigView>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportCountsView {
+    pub spaces: usize,
+    pub spaces_created: usize,
+    pub created: usize,
+    pub replaced: usize,
+    pub blocked: usize,
+    pub redacted: usize,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportPlanView {
+    pub sha256: String,
+    pub bytes: u64,
+    pub spaces: Vec<ImportSpaceView>,
+    pub counts: ImportCountsView,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportPreviewView {
+    pub preview_id: String,
+    pub path: String,
+    pub sha256: String,
+    pub bytes: u64,
+    pub spaces: Vec<ImportSpaceView>,
+    pub counts: ImportCountsView,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportResultView {
+    pub created: usize,
+    pub replaced: usize,
+    pub blocked: usize,
+    pub spaces_created: usize,
+    pub redacted: usize,
+    pub items: Vec<ImportSpaceView>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -161,6 +218,7 @@ impl SafeError {
     pub fn new(code: &str) -> Self {
         let message = match code {
             "INVALID_NAME" => "请输入 1–128 个字符的配置名称，且不能含控制字符。",
+            "NOT_FOUND" => "未找到该配置。请刷新后重试。",
             "WORKSPACE_NOT_FOUND" => "未找到该空间。请刷新空间列表后重试。",
             "WORKSPACE_NAME_CONFLICT" => "已有同名空间。请修改名称后重试。",
             "WORKSPACE_NOT_EMPTY" => "空间仍包含配置或秘密材料，不能删除。",
@@ -205,15 +263,27 @@ impl SafeError {
             "INVALID_YAML" | "YAML_LIMIT" => {
                 "YAML 格式不完整、超出限制、包含别名或包含多个文档。请修复后重试。"
             }
-            "APP_LOCKED" => "秘密访问已锁定。请输入应用密码后再录入或更新秘密。",
-            "PASSWORD_INVALID" => "密码不正确。请稍后重试。",
-            "PASSWORD_REQUIRED" => "请设置至少 12 个字符的应用密码。",
             "AUTOSTART_ERROR" => "无法更新系统自启动状态。设置未完成，请检查系统权限后重试。",
             "REST_DISABLED" => "本机 HTTP 接口尚未启动。",
             "REST_PORT_OCCUPIED" => "默认端口 6329 被占用，本机 HTTP 接口未能启动。请释放 127.0.0.1:6329 后重试。",
+            "TOKEN_INVALID" => "访问令牌需为 16–256 个可打印 ASCII 字符，且不能包含空格。",
+            "TOKEN_MISSING" => "尚未生成访问令牌，请在桌面设置中随机生成或输入后保存。",
+            "TOKEN_READ_FAILED" => "无法读取令牌文件。请检查用户目录访问权限后重试。",
+            "TOKEN_WRITE_FAILED" => "无法写入令牌文件。请检查用户目录访问权限后重试。",
+            "TOKEN_UNAVAILABLE" => "无法定位用户目录，访问令牌未能保存。",
             "JSONPATH_INVALID" => "JSONPath 只支持受限的字段和数组下标选择语法。",
             "JSONPATH_NOT_FOUND" => "JSONPath 没有匹配到配置字段。",
             "JSONPATH_UNSUPPORTED_FORMAT" => "JSONPath 当前仅适用于 JSON 配置。",
+            "ARCHIVE_INVALID" => "所选文件不是有效的配置中心导出压缩包。",
+            "ARCHIVE_LIMIT" => "压缩包超出大小、条目数或压缩比限制，已停止处理。",
+            "ARCHIVE_INTEGRITY" => "压缩包内容与清单校验不一致，已停止导入。",
+            "ARCHIVE_REFERENCE" => {
+                "压缩包包含秘密引用，无法导入。请导入后在普通编辑器中重新声明并录入秘密。"
+            }
+            "ARCHIVE_READ_FAILED" => "无法读取所选文件。请检查文件是否存在以及访问权限。",
+            "ARCHIVE_CHANGED" => "所选文件在预检后发生变化，请重新选择并预检。",
+            "ARCHIVE_STALE" => "本次导入预检已过期或已提交，请重新预检。",
+            "EXPORT_FAILED" => "导出失败，无法写入目标文件。请检查目标路径与磁盘空间后重试。",
             _ => "配置未保存。草稿仍保留，请检查提示后重试。",
         };
         Self {
@@ -236,11 +306,36 @@ pub fn new_id() -> Result<String, SafeError> {
     getrandom::fill(&mut bytes).map_err(|_| SafeError::unsupported())?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
-pub fn content_hash(body: &str) -> String {
-    Sha256::digest(body.as_bytes())
+pub fn content_hash_bytes(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+pub fn content_hash(body: &str) -> String {
+    content_hash_bytes(body.as_bytes())
+}
+/// Ordinary projections carry only a redaction marker where a secret reference
+/// used to be; REST responses and zip exports share this rule.
+pub fn redact_secret_references(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Array(items) => serde_json::Value::Array(
+            items.into_iter().map(redact_secret_references).collect(),
+        ),
+        serde_json::Value::Object(items) => {
+            if items.contains_key("$configcenter.secretRef") {
+                serde_json::json!({"$configcenter":"redacted"})
+            } else {
+                serde_json::Value::Object(
+                    items
+                        .into_iter()
+                        .map(|(key, value)| (key, redact_secret_references(value)))
+                        .collect(),
+                )
+            }
+        }
+        other => other,
+    }
 }
 
 pub fn validate_name(name: &str) -> Result<String, SafeError> {
@@ -269,6 +364,16 @@ pub fn validate_workspace_rename(request: &mut RenameWorkspaceRequest) -> Result
 }
 pub fn validate_workspace_delete(request: &DeleteWorkspaceRequest) -> Result<(), SafeError> {
     if valid_id(&request.workspace_id) {
+        Ok(())
+    } else {
+        Err(SafeError::new("VALIDATION_FAILED"))
+    }
+}
+pub fn validate_delete(request: &DeleteConfigRequest) -> Result<(), SafeError> {
+    if valid_id(&request.workspace_id)
+        && valid_id(&request.config_id)
+        && valid_id(&request.expected_revision)
+    {
         Ok(())
     } else {
         Err(SafeError::new("VALIDATION_FAILED"))

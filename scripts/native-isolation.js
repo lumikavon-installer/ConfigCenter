@@ -6,7 +6,7 @@
   const request={workspaceId:id,configId:id,correlationId:id,name:'unauthorized',format:'json',body:'{}',expectedRevision:null};
   for(const command of commands){
     let denied=false;
-    try{await window.__TAURI_INTERNALS__.invoke(command,{workspaceId:id,configId:id,request,declaration:{request,fields:['/credential']},handle:id,input:{handle:id,values:['not-a-secret']}});}
+    try{await window.__TAURI_INTERNALS__.invoke(command,{workspaceId:id,configId:id,previewId:id,request,declaration:{request,fields:['/credential']},handle:id,input:{handle:id,values:['not-a-secret']}});}
     catch(error){denied=error?.code==='ACCESS_DENIED'||String(error).includes('not allowed');}
     cases.push({command,denied});
   }

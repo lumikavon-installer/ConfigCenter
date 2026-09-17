@@ -110,7 +110,7 @@ if($Scenario -in @('secrets','secret-states','isolation')){
     foreach($assertion in $required){if($saved.uiAssertions -notcontains $assertion){throw "Missing secret assertion: $assertion"}}
     if(!$saved.trustedSubmit -or !$saved.canaryScan){throw 'Missing native secret submission/canary proof'}
     if($Scenario -eq 'isolation'){
-        if($saved.isolation.Count -ne 3 -or $saved.isolation[0].cases.Count -ne 10 -or $saved.isolation[1].cases.Count -ne 3 -or $saved.isolation[2].cases.Count -ne 10){throw 'Missing exact command/caller matrix'}
+        if($saved.isolation.Count -ne 3 -or $saved.isolation[0].cases.Count -ne 28 -or $saved.isolation[1].cases.Count -ne 18 -or $saved.isolation[2].cases.Count -ne 13){throw 'Missing exact command/caller matrix'}
         foreach($probe in $saved.isolation){if(!$probe.noBusinessMutation -or @($probe.cases | Where-Object { !$_.denied }).Count){throw 'Unauthorized native authority succeeded'};if($probe.caller -ne 'owned-secret-entry' -and (!$probe.remoteNavigationDenied -or !$probe.newWindowDenied)){throw 'Navigation/new-window containment failed'}}
         $allowedExit=Invoke-OwnedNative 'isolation-exit';$runs+=$allowedExit
         $recovered=Invoke-OwnedNative 'startup-recovery';if($recovered.startupAuthRecovered -ne $true -or $recovered.vaultProvenance -ne 'port-injection'){throw 'Startup vault failure did not recover through authenticated retry'};$runs+=$recovered

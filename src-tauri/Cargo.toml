@@ -3,6 +3,7 @@ name = "configcenter"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.94"
+default-run = "configcenter"
 
 [lib]
 name = "configcenter"
@@ -29,6 +30,11 @@ tauri-build = { version = "=2.6.3", features = [] }
 tauri = { version = "=2.11.5", features = ["devtools", "tray-icon"] }
 tauri-plugin-single-instance = "=2.4.4"
 tauri-plugin-autostart = "=2.5.1"
+tauri-plugin-dialog = "=2.7.3"
+zip = { version = "=8.6.0", default-features = false, features = ["deflate-flate2"] }
+# zip disables flate2 defaults; pin the pure-Rust backend explicitly (resolver 2
+# keeps the build-graph flate2 from unifying with this one).
+flate2 = { version = "=1.1.10", default-features = false, features = ["rust_backend"] }
 sqlx = { version = "=0.9.0", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "migrate", "macros"] }
 libsqlite3-sys = { version = "=0.37.0", features = ["bundled"] }
 tokio = { version = "=1.53.1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
@@ -40,6 +46,5 @@ sha2 = "=0.11.0"
 getrandom = "=0.4.3"
 aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
 zeroize = "=1.9.0"
-argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "password-hash", "getrandom", "rand_core", "zeroize"] }
 yaml-rust2 = "=0.12.0"
 windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_System_Com"] }

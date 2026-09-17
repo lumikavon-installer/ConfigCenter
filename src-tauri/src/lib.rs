@@ -1,6 +1,7 @@
 #[cfg(all(feature = "native-test", not(debug_assertions)))]
 compile_error!("native-test controls must never be compiled into release artifacts");
 pub mod application;
+pub mod archive;
 pub mod crypto;
 pub mod domain;
 #[cfg(feature = "native-test")]
@@ -10,14 +11,10 @@ pub mod secrets;
 pub mod sqlite;
 pub mod vault;
 use application::ConfigService;
-use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use domain::*;
-use std::{
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Duration, Instant},
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
 };
 use tauri::menu::ContextMenu;
 use tauri::{Emitter, Manager, State, Webview, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
@@ -26,128 +23,12 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_dialog::DialogExt;
 use zeroize::Zeroize;
 
 struct DesktopContextMenu(tauri::menu::Menu<tauri::Wry>);
 #[allow(dead_code)] // The managed value owns the native icon for the process lifetime.
 struct DesktopTray(tauri::tray::TrayIcon<tauri::Wry>);
-
-struct LockStatus {
-    password_configured: bool,
-    locked: bool,
-    idle_timeout: Duration,
-    last_activity: Instant,
-    failures: u8,
-    retry_after: Instant,
-}
-struct AppLock(Mutex<LockStatus>);
-impl AppLock {
-    fn new(settings: &crate::sqlite::StoredDesktopSettings) -> Self {
-        Self(Mutex::new(LockStatus {
-            password_configured: settings.password_verifier.is_some(),
-            locked: settings.password_verifier.is_some(),
-            idle_timeout: Duration::from_secs(settings.idle_timeout_seconds.into()),
-            last_activity: Instant::now(),
-            failures: 0,
-            retry_after: Instant::now(),
-        }))
-    }
-    fn update_settings(&self, settings: &crate::sqlite::StoredDesktopSettings) -> bool {
-        self.0.lock().is_ok_and(|mut lock| {
-            let was_locked = lock.locked;
-            lock.idle_timeout = Duration::from_secs(settings.idle_timeout_seconds.into());
-            lock.password_configured = settings.password_verifier.is_some();
-            if !lock.password_configured {
-                lock.locked = false;
-            }
-            if lock.password_configured && lock.last_activity.elapsed() >= lock.idle_timeout {
-                lock.locked = true;
-            }
-            !was_locked && lock.locked
-        })
-    }
-    fn record_activity(&self) {
-        if let Ok(mut lock) = self.0.lock() {
-            if !lock.locked {
-                lock.last_activity = Instant::now();
-            }
-        }
-    }
-    fn lock_now(&self) -> bool {
-        self.0.lock().is_ok_and(|mut lock| {
-            if !lock.password_configured || lock.locked {
-                return false;
-            }
-            lock.locked = true;
-            true
-        })
-    }
-    fn lock_if_idle(&self) -> bool {
-        self.0.lock().is_ok_and(|mut lock| {
-            if lock.password_configured
-                && !lock.locked
-                && lock.last_activity.elapsed() >= lock.idle_timeout
-            {
-                lock.locked = true;
-                true
-            } else {
-                false
-            }
-        })
-    }
-    fn is_locked(&self) -> bool {
-        self.0
-            .lock()
-            .map(|lock| lock.password_configured && lock.locked)
-            .unwrap_or(true)
-    }
-    fn verify_locked(
-        lock: &mut LockStatus,
-        verifier: &str,
-        password: &str,
-        unlock: bool,
-    ) -> Result<(), SafeError> {
-        if !lock.password_configured {
-            return Ok(());
-        }
-        if Instant::now() < lock.retry_after {
-            return Err(SafeError::new("PASSWORD_INVALID"));
-        }
-        let parsed = PasswordHash::new(verifier).map_err(|_| SafeError::new("STORAGE_CORRUPT"))?;
-        if Argon2::default()
-            .verify_password(password.as_bytes(), &parsed)
-            .is_ok()
-        {
-            if unlock {
-                lock.locked = false;
-                lock.last_activity = Instant::now();
-            }
-            lock.failures = 0;
-            lock.retry_after = Instant::now();
-            Ok(())
-        } else {
-            lock.failures = lock.failures.saturating_add(1).min(6);
-            lock.retry_after = Instant::now() + Duration::from_secs(1_u64 << lock.failures);
-            Err(SafeError::new("PASSWORD_INVALID"))
-        }
-    }
-    fn verify(&self, verifier: &str, password: &str) -> Result<(), SafeError> {
-        let mut lock = self.0.lock().map_err(|_| SafeError::new("ACCESS_DENIED"))?;
-        Self::verify_locked(&mut lock, verifier, password, false)
-    }
-    fn verify_and_unlock(&self, verifier: &str, password: &str) -> Result<(), SafeError> {
-        let mut lock = self.0.lock().map_err(|_| SafeError::new("ACCESS_DENIED"))?;
-        Self::verify_locked(&mut lock, verifier, password, true)
-    }
-    fn password_set(&self) {
-        if let Ok(mut lock) = self.0.lock() {
-            lock.password_configured = true;
-            lock.locked = false;
-            lock.last_activity = Instant::now();
-            lock.failures = 0;
-        }
-    }
-}
 
 #[tauri::command]
 async fn open_devtools(webview: Webview, state: State<'_, CoreState>) -> Result<(), SafeError> {
@@ -189,57 +70,34 @@ fn request_exit_confirmation(app: &tauri::AppHandle) {
         let _ = window.emit("configcenter:close-requested", ());
     }
 }
-async fn clear_locked_state(app: &tauri::AppHandle) {
-    let state = app.state::<CoreState>();
-    state.secrets.invalidate_all().await;
-    let trusted = state.trusted.lock().ok().and_then(|guard| {
-        guard
-            .as_ref()
-            .map(|entry| (entry.handle.clone(), entry.owner))
-    });
-    if let Some((handle, owner)) = trusted {
-        let _ = state.secrets.cancel(&handle, owner).await;
-        finish_secret(&state, &handle, Err(SafeError::new("APP_LOCKED")));
-    }
-    if let Some(main) = app.get_webview_window("main") {
-        let _ = main.emit("configcenter:locked", ());
-    }
-}
-async fn ensure_unlocked(app: &tauri::AppHandle) -> Result<(), SafeError> {
-    let state = app.state::<CoreState>();
-    if state.lock.lock_if_idle() {
-        clear_locked_state(app).await;
-    }
-    if state.lock.is_locked() {
-        return Err(SafeError::new("APP_LOCKED"));
-    }
-    Ok(())
-}
 fn settings_view(
     stored: &crate::sqlite::StoredDesktopSettings,
     autostart_enabled: bool,
-    lock: &AppLock,
 ) -> DesktopSettingsView {
     DesktopSettingsView {
         close_to_tray: stored.close_to_tray,
         autostart_enabled,
-        idle_timeout_seconds: stored.idle_timeout_seconds,
-        password_configured: stored.password_verifier.is_some(),
-        locked: lock.is_locked(),
+    }
+}
+#[cfg(not(feature = "native-test"))]
+fn sync_autostart_registration(app: &tauri::AppHandle, enabled: bool) {
+    let manager = app.autolaunch();
+    if manager.is_enabled().unwrap_or(false) != enabled {
+        let _ = if enabled {
+            manager.enable()
+        } else {
+            manager.disable()
+        };
     }
 }
 async fn desktop_settings_view(app: &tauri::AppHandle) -> Result<DesktopSettingsView, SafeError> {
     let state = app.state::<CoreState>();
     let stored = state.service.desktop_settings().await?;
-    let transitioned = state.lock.update_settings(&stored);
-    if transitioned || state.lock.lock_if_idle() {
-        clear_locked_state(app).await;
-    }
     let autostart_enabled = app
         .autolaunch()
         .is_enabled()
         .map_err(|_| SafeError::new("AUTOSTART_ERROR"))?;
-    Ok(settings_view(&stored, autostart_enabled, &state.lock))
+    Ok(settings_view(&stored, autostart_enabled))
 }
 
 #[tauri::command]
@@ -259,11 +117,6 @@ async fn update_desktop_settings(
     input: DesktopSettingsInput,
 ) -> Result<DesktopSettingsView, SafeError> {
     authorize(&webview, &state)?;
-    ensure_unlocked(&app).await?;
-    if !(60..=86_400).contains(&input.idle_timeout_seconds) {
-        return Err(SafeError::new("VALIDATION_FAILED"));
-    }
-    let stored = state.service.desktop_settings().await?;
     let manager = app.autolaunch();
     let was_enabled = manager
         .is_enabled()
@@ -278,7 +131,7 @@ async fn update_desktop_settings(
     }
     if let Err(error) = state
         .service
-        .update_desktop_settings(input.close_to_tray, input.idle_timeout_seconds)
+        .update_desktop_settings(input.close_to_tray, input.autostart_enabled)
         .await
     {
         if input.autostart_enabled != was_enabled {
@@ -292,104 +145,9 @@ async fn update_desktop_settings(
     }
     let updated = crate::sqlite::StoredDesktopSettings {
         close_to_tray: input.close_to_tray,
-        idle_timeout_seconds: input.idle_timeout_seconds,
-        password_verifier: stored.password_verifier,
+        autostart_enabled: input.autostart_enabled,
     };
-    if state.lock.update_settings(&updated) {
-        clear_locked_state(&app).await;
-    }
-    Ok(settings_view(
-        &updated,
-        input.autostart_enabled,
-        &state.lock,
-    ))
-}
-#[tauri::command]
-async fn set_lock_password(
-    webview: Webview,
-    state: State<'_, CoreState>,
-    app: tauri::AppHandle,
-    input: PasswordChangeInput,
-) -> Result<DesktopSettingsView, SafeError> {
-    authorize(&webview, &state)?;
-    let stored = state.service.desktop_settings().await?;
-    let autostart_enabled = app
-        .autolaunch()
-        .is_enabled()
-        .map_err(|_| SafeError::new("AUTOSTART_ERROR"))?;
-    if input.new_password.chars().count() < 12 || input.new_password.len() > 4096 {
-        return Err(SafeError::new("PASSWORD_REQUIRED"));
-    }
-    if let Some(verifier) = stored.password_verifier.as_deref() {
-        let current = input
-            .current_password
-            .as_deref()
-            .ok_or_else(|| SafeError::new("PASSWORD_INVALID"))?;
-        state.lock.verify(verifier, current)?;
-    }
-    let verifier = Argon2::default()
-        .hash_password(input.new_password.as_bytes())
-        .map_err(|_| SafeError::new("RNG_ERROR"))?
-        .to_string();
-    state.service.update_password_verifier(verifier).await?;
-    state.lock.password_set();
-    let updated = crate::sqlite::StoredDesktopSettings {
-        close_to_tray: stored.close_to_tray,
-        idle_timeout_seconds: stored.idle_timeout_seconds,
-        password_verifier: Some(String::new()),
-    };
-    Ok(settings_view(&updated, autostart_enabled, &state.lock))
-}
-#[tauri::command]
-async fn unlock_app(
-    webview: Webview,
-    state: State<'_, CoreState>,
-    app: tauri::AppHandle,
-    mut password: String,
-) -> Result<DesktopSettingsView, SafeError> {
-    let result = async {
-        authorize(&webview, &state)?;
-        let stored = state.service.desktop_settings().await?;
-        let autostart_enabled = app
-            .autolaunch()
-            .is_enabled()
-            .map_err(|_| SafeError::new("AUTOSTART_ERROR"))?;
-        let verifier = stored
-            .password_verifier
-            .as_deref()
-            .ok_or_else(|| SafeError::new("VALIDATION_FAILED"))?;
-        state.lock.verify_and_unlock(verifier, &password)?;
-        Ok(settings_view(&stored, autostart_enabled, &state.lock))
-    }
-    .await;
-    password.zeroize();
-    result
-}
-#[tauri::command]
-async fn lock_app(
-    webview: Webview,
-    state: State<'_, CoreState>,
-    app: tauri::AppHandle,
-) -> Result<(), SafeError> {
-    authorize(&webview, &state)?;
-    if state.lock.lock_now() {
-        clear_locked_state(&app).await;
-    }
-    Ok(())
-}
-#[tauri::command]
-async fn record_activity(
-    webview: Webview,
-    state: State<'_, CoreState>,
-    app: tauri::AppHandle,
-) -> Result<(), SafeError> {
-    authorize_identity(&webview, &state)?;
-    if state.lock.lock_if_idle() {
-        clear_locked_state(&app).await;
-    } else {
-        state.lock.record_activity();
-    }
-    Ok(())
+    Ok(settings_view(&updated, input.autostart_enabled))
 }
 
 pub struct CoreState {
@@ -401,8 +159,8 @@ pub struct CoreState {
     secret_open: AtomicBool,
     exit_pending: AtomicBool,
     startup_error: Mutex<Option<SafeError>>,
-    lock: AppLock,
     rest: rest::RestInterface,
+    import_preview: Mutex<Option<PendingImport>>,
     #[cfg(feature = "native-test")]
     peer: Mutex<Option<WebviewWindow>>,
     #[cfg(feature = "native-test")]
@@ -485,7 +243,6 @@ async fn begin_secret_save(
     declaration: secrets::Declaration,
 ) -> Result<ConfigView, SafeError> {
     authorize(&webview, &state)?;
-    ensure_unlocked(&app).await?;
     if state.secret_open.swap(true, Ordering::SeqCst) {
         return Err(SafeError::new("DB_BUSY"));
     }
@@ -593,7 +350,6 @@ async fn submit_secret_save(
     app: tauri::AppHandle,
     input: secrets::PrivateInput,
 ) -> Result<(), SafeError> {
-    ensure_unlocked(&app).await?;
     let (handle, owner) = trusted_caller(&webview, &state)?;
     if input.handle != handle {
         return Err(SafeError::new("ACCESS_DENIED"));
@@ -809,6 +565,39 @@ async fn test_local_http_request(
     result
 }
 #[tauri::command]
+async fn get_access_token(
+    webview: Webview,
+    state: State<'_, CoreState>,
+) -> Result<AccessTokenView, SafeError> {
+    authorize(&webview, &state)?;
+    let token = state.rest.current_token().await?;
+    Ok(AccessTokenView {
+        token: token.to_string(),
+        path: state.rest.token_file_path()?,
+    })
+}
+#[tauri::command]
+async fn update_access_token(
+    webview: Webview,
+    state: State<'_, CoreState>,
+    mut token: Option<String>,
+) -> Result<AccessTokenView, SafeError> {
+    let result = async {
+        authorize(&webview, &state)?;
+        state.rest.set_token(token.as_deref()).await
+    }
+    .await;
+    // 界面令牌仅用于本次设置，用后即清零。
+    if let Some(secret) = token.as_mut() {
+        secret.zeroize();
+    }
+    let issued = result?;
+    Ok(AccessTokenView {
+        token: issued.to_string(),
+        path: state.rest.token_file_path()?,
+    })
+}
+#[tauri::command]
 async fn list_configs(
     webview: Webview,
     state: State<'_, CoreState>,
@@ -876,6 +665,16 @@ async fn update_config(
     Ok(committed)
 }
 #[tauri::command]
+async fn delete_config(
+    webview: Webview,
+    state: State<'_, CoreState>,
+    request: serde_json::Value,
+) -> Result<(), SafeError> {
+    authorize(&webview, &state)?;
+    let request = serde_json::from_value(request).map_err(|_| SafeError::new("SECRET_BOUNDARY"))?;
+    state.service.delete_config(request).await
+}
+#[tauri::command]
 async fn confirm_exit(
     webview: Webview,
     state: State<'_, CoreState>,
@@ -899,6 +698,141 @@ async fn cancel_exit_confirmation(
     authorize_identity(&webview, &state)?;
     state.exit_pending.store(false, Ordering::SeqCst);
     Ok(())
+}
+
+const IMPORT_PREVIEW_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+struct PendingImport {
+    id: String,
+    path: std::path::PathBuf,
+    sha256: String,
+    created: std::time::Instant,
+}
+fn archive_file_name(stamp: &str) -> String {
+    let digits: String = stamp.chars().filter(char::is_ascii_digit).take(14).collect();
+    if digits.len() == 14 {
+        format!("configcenter-export-{}-{}.zip", &digits[..8], &digits[8..])
+    } else {
+        "configcenter-export.zip".into()
+    }
+}
+fn read_archive_file(path: &std::path::Path) -> Result<Vec<u8>, SafeError> {
+    let metadata = std::fs::metadata(path).map_err(|_| SafeError::new("ARCHIVE_READ_FAILED"))?;
+    if !metadata.is_file() || metadata.len() > archive::MAX_ARCHIVE_BYTES as u64 {
+        return Err(SafeError::new("ARCHIVE_LIMIT"));
+    }
+    std::fs::read(path).map_err(|_| SafeError::new("ARCHIVE_READ_FAILED"))
+}
+// Native dialogs are dispatched to the main thread by the plugin; the bounded
+// wait keeps a dismissed/broken dialog from hanging the command forever.
+async fn chosen_zip_path(receiver: tokio::sync::oneshot::Receiver<Option<tauri_plugin_dialog::FilePath>>) -> Option<std::path::PathBuf> {
+    let selected = tokio::time::timeout(std::time::Duration::from_secs(600), receiver)
+        .await
+        .ok()?
+        .ok()?;
+    selected.and_then(|file| file.into_path().ok())
+}
+async fn choose_export_path(
+    app: &tauri::AppHandle,
+    file_name: String,
+) -> Option<std::path::PathBuf> {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("导出配置")
+        .set_file_name(&file_name)
+        .add_filter("ConfigCenter 压缩包", &["zip"])
+        .save_file(move |path| {
+            let _ = sender.send(path);
+        });
+    chosen_zip_path(receiver).await
+}
+async fn choose_import_path(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("导入配置")
+        .add_filter("ConfigCenter 压缩包", &["zip"])
+        .pick_file(move |path| {
+            let _ = sender.send(path);
+        });
+    chosen_zip_path(receiver).await
+}
+
+#[tauri::command]
+async fn export_configs(
+    webview: Webview,
+    state: State<'_, CoreState>,
+    app: tauri::AppHandle,
+) -> Result<Option<ExportSummaryView>, SafeError> {
+    authorize(&webview, &state)?;
+    let stamp = state.service.export_timestamp().await?;
+    let Some(path) = choose_export_path(&app, archive_file_name(&stamp)).await else {
+        return Ok(None);
+    };
+    let archive = state.service.export_archive().await?;
+    std::fs::write(&path, &archive.bytes).map_err(|_| SafeError::new("EXPORT_FAILED"))?;
+    Ok(Some(ExportSummaryView {
+        path: path.display().to_string(),
+        spaces: archive.spaces,
+        configs: archive.configs,
+        redacted: archive.redacted,
+        bytes: archive.bytes.len() as u64,
+    }))
+}
+#[tauri::command]
+async fn preview_import(
+    webview: Webview,
+    state: State<'_, CoreState>,
+    app: tauri::AppHandle,
+) -> Result<Option<ImportPreviewView>, SafeError> {
+    authorize(&webview, &state)?;
+    let Some(path) = choose_import_path(&app).await else {
+        return Ok(None);
+    };
+    let bytes = read_archive_file(&path)?;
+    let plan = state.service.preview_import(&bytes).await?;
+    let preview_id = new_id()?;
+    *state
+        .import_preview
+        .lock()
+        .map_err(|_| SafeError::new("ACCESS_DENIED"))? = Some(PendingImport {
+        id: preview_id.clone(),
+        path: path.clone(),
+        sha256: plan.sha256.clone(),
+        created: std::time::Instant::now(),
+    });
+    Ok(Some(ImportPreviewView {
+        preview_id,
+        path: path.display().to_string(),
+        sha256: plan.sha256,
+        bytes: plan.bytes,
+        spaces: plan.spaces,
+        counts: plan.counts,
+    }))
+}
+#[tauri::command]
+async fn commit_import(
+    webview: Webview,
+    state: State<'_, CoreState>,
+    preview_id: String,
+) -> Result<ImportResultView, SafeError> {
+    authorize(&webview, &state)?;
+    let pending = state
+        .import_preview
+        .lock()
+        .map_err(|_| SafeError::new("ACCESS_DENIED"))?
+        .take();
+    let Some(pending) = pending.filter(|pending| pending.id == preview_id) else {
+        return Err(SafeError::new("ARCHIVE_STALE"));
+    };
+    if pending.created.elapsed() >= IMPORT_PREVIEW_TTL {
+        return Err(SafeError::new("ARCHIVE_STALE"));
+    }
+    let bytes = read_archive_file(&pending.path)?;
+    if content_hash_bytes(&bytes) != pending.sha256 {
+        return Err(SafeError::new("ARCHIVE_CHANGED"));
+    }
+    state.service.commit_import(&bytes).await
 }
 
 #[cfg(feature = "native-test")]
@@ -1067,7 +1001,7 @@ async fn native_test_report(
 }
 
 #[cfg(feature = "native-test")]
-const ALL_COMMANDS: [&str; 27] = [
+const ALL_COMMANDS: [&str; 28] = [
     "list_workspaces",
     "get_workspace",
     "create_workspace",
@@ -1090,11 +1024,12 @@ const ALL_COMMANDS: [&str; 27] = [
     "cancel_secret_save",
     "get_desktop_settings",
     "update_desktop_settings",
-    "set_lock_password",
-    "unlock_app",
-    "lock_app",
-        "record_activity",
     "test_local_http_request",
+    "get_access_token",
+    "update_access_token",
+    "export_configs",
+    "preview_import",
+    "commit_import",
 ];
 #[cfg(feature = "native-test")]
 struct StartupFaultVault {
@@ -1259,6 +1194,7 @@ pub fn run() {
                 .args(["--silent"])
                 .build(),
         )
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             if !args.iter().any(|arg| arg == "--silent") {
                 show_main(app);
@@ -1275,6 +1211,7 @@ pub fn run() {
         read_config,
         create_config,
         update_config,
+        delete_config,
         get_local_http_status,
         start_local_http_interface,
         stop_local_http_interface,
@@ -1289,13 +1226,14 @@ pub fn run() {
         cancel_secret_save,
         get_desktop_settings,
         update_desktop_settings,
-        set_lock_password,
-        unlock_app,
-        lock_app,
-        record_activity,
         native_test_report,
         native_isolation_report,
-        native_isolation_status
+        native_isolation_status,
+        get_access_token,
+        update_access_token,
+        export_configs,
+        preview_import,
+        commit_import
     ]);
     #[cfg(not(feature = "native-test"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -1308,6 +1246,7 @@ pub fn run() {
         read_config,
         create_config,
         update_config,
+        delete_config,
         get_local_http_status,
         start_local_http_interface,
         stop_local_http_interface,
@@ -1322,10 +1261,11 @@ pub fn run() {
         cancel_secret_save,
         get_desktop_settings,
         update_desktop_settings,
-        set_lock_password,
-        unlock_app,
-        lock_app,
-        record_activity
+        get_access_token,
+        update_access_token,
+        export_configs,
+        preview_import,
+        commit_import
     ]);
     let app=builder.setup(move |app|{
         // The first registered plugin has already acquired process ownership.
@@ -1333,7 +1273,12 @@ pub fn run() {
         #[cfg(feature="native-test")]
         let path=std::env::var("CONFIGCENTER_NATIVE_DATASET").map(std::path::PathBuf::from).unwrap_or(path);
         let service=tauri::async_runtime::block_on(ConfigService::open(&path))?;
+        // Persisted preference wins at startup: both desktop defaults are enabled
+        // unless the user explicitly turned them off in the app.
+        #[cfg(not(feature="native-test"))]
         let desktop_settings=tauri::async_runtime::block_on(service.desktop_settings())?;
+        #[cfg(not(feature="native-test"))]
+        sync_autostart_registration(app.handle(), desktop_settings.autostart_enabled);
         #[cfg(feature="native-test")]
         let isolation_baseline=tauri::async_runtime::block_on(async{let space=service.list_workspaces().await?.remove(0);serde_json::to_string(&service.list_configs(&space.id).await?).map_err(|_|SafeError::new("VALIDATION_FAILED"))})?;
         let vault:Arc<dyn vault::VaultPort>=Arc::new(vault::WindowsCredentialVault);
@@ -1351,7 +1296,7 @@ pub fn run() {
         let secrets=Arc::new(secrets::SecretRequestService::new(service.clone(),vault));
         let startup_error=tauri::async_runtime::block_on(secrets.authenticate_stored()).err();
         app.manage(CoreState{service,owned:Mutex::new(None),exiting:AtomicBool::new(false),
-            secrets,trusted:Mutex::new(None),secret_open:AtomicBool::new(false),exit_pending:AtomicBool::new(false),startup_error:Mutex::new(startup_error),lock:AppLock::new(&desktop_settings),rest:rest::RestInterface::new(),
+            secrets,trusted:Mutex::new(None),secret_open:AtomicBool::new(false),exit_pending:AtomicBool::new(false),startup_error:Mutex::new(startup_error),rest:rest::RestInterface::new(),import_preview:Mutex::new(None),
             #[cfg(feature="native-test")]
             peer:Mutex::new(None),
             #[cfg(feature="native-test")]
@@ -1387,11 +1332,10 @@ pub fn run() {
             &devtools,
         ])?));
         let tray_open=MenuItem::with_id(app,"tray-open","打开配置中心",true,None::<&str>)?;
-        let tray_lock=MenuItem::with_id(app,"tray-lock","锁定秘密",true,None::<&str>)?;
         let tray_exit=MenuItem::with_id(app,"tray-exit","退出应用",true,None::<&str>)?;
-        let tray_menu=Menu::with_items(app,&[&tray_open,&tray_lock,&PredefinedMenuItem::separator(app)?,&tray_exit])?;
+        let tray_menu=Menu::with_items(app,&[&tray_open,&PredefinedMenuItem::separator(app)?,&tray_exit])?;
         let mut tray_builder=TrayIconBuilder::with_id("configcenter-tray").tooltip("配置中心").menu(&tray_menu).show_menu_on_left_click(false)
-            .on_menu_event(|app,event|match event.id.as_ref(){"tray-open"=>show_main(app),"tray-lock"=>{let handle=app.clone();tauri::async_runtime::spawn(async move{let state=handle.state::<CoreState>();if state.lock.lock_now(){clear_locked_state(&handle).await;}});},"tray-exit"=>request_exit_confirmation(app),_=>{}})
+            .on_menu_event(|app,event|match event.id.as_ref(){"tray-open"=>show_main(app),"tray-exit"=>request_exit_confirmation(app),_=>{}})
             .on_tray_icon_event(|tray,event|{if matches!(event,TrayIconEvent::Click{button:MouseButton::Left,button_state:MouseButtonState::Up,..}){show_main(tray.app_handle());}});
         if let Some(icon)=app.default_window_icon(){tray_builder=tray_builder.icon(icon.clone());}
         app.manage(DesktopTray(tray_builder.build(app)?));
@@ -1414,7 +1358,6 @@ pub fn run() {
             }
         });
         *app.state::<CoreState>().owned.lock().unwrap()=Some(window);
-        let idle_app=app.handle().clone();tauri::async_runtime::spawn(async move{loop{tokio::time::sleep(Duration::from_secs(15)).await;let state=idle_app.state::<CoreState>();if state.lock.lock_if_idle(){clear_locked_state(&idle_app).await;}}});
         #[cfg(feature="native-test")]
         if std::env::var("CONFIGCENTER_NATIVE_SCENARIO").as_deref()==Ok("isolation"){isolation_probe(app.handle(),"isolation-probe")?;}
         #[cfg(feature="native-test")]
