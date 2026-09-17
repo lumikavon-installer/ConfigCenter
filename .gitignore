@@ -1,7 +1,10 @@
 /node_modules/
 /dist/
 /src-tauri/target/
+/src-tauri/target-*/
 /src-tauri/gen/
+/.codebase-memory/
+tauri-dev.log
 /artifacts/
 /.gsd/
 /.planning/milestone.lock
