@@ -80,14 +80,111 @@ fn settings_view(
     }
 }
 #[cfg(not(feature = "native-test"))]
+#[derive(Debug, PartialEq, Eq)]
+enum AutostartSyncAction {
+    None,
+    Enable,
+    Disable,
+}
+// The autostart plugin's `is_enabled` only reports whether a registry value exists:
+// it cannot see that the stored command still points at a previous install path, so
+// an upgraded or moved executable would never be launched. Compare the stored command
+// against the running executable instead of trusting `is_enabled` alone.
+#[cfg(all(windows, not(feature = "native-test")))]
+fn autostart_sync_action(
+    enabled: bool,
+    registered: Option<&str>,
+    os_enabled: bool,
+    expected: Option<&str>,
+) -> AutostartSyncAction {
+    if !enabled {
+        return if registered.is_some() {
+            AutostartSyncAction::Disable
+        } else {
+            AutostartSyncAction::None
+        };
+    }
+    match (registered, expected) {
+        // First run (or re-registration after an OS cleanup): honour the stored preference.
+        (None, Some(_)) => AutostartSyncAction::Enable,
+        // The entry exists but launches another executable: migrate it, unless the user
+        // disabled autostart in the OS startup settings, which must never be overridden.
+        (Some(current), Some(expected)) if current != expected => {
+            if os_enabled {
+                AutostartSyncAction::Enable
+            } else {
+                AutostartSyncAction::None
+            }
+        }
+        _ => AutostartSyncAction::None,
+    }
+}
+#[cfg(all(windows, not(feature = "native-test")))]
+fn current_autostart_command() -> Option<String> {
+    std::env::current_exe()
+        .ok()
+        .map(|path| format!("{} --silent", path.display()))
+}
+#[cfg(windows)]
+fn registered_autostart_command(name: &str) -> Option<String> {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    use windows::core::PCWSTR;
+    let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Run\0"
+        .encode_utf16()
+        .collect();
+    let value: Vec<u16> = format!("{name}\0").encode_utf16().collect();
+    let mut buffer = [0u16; 1024];
+    let mut size = std::mem::size_of_val(&buffer) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            PCWSTR(value.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buffer.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    let end = buffer
+        .iter()
+        .position(|unit| *unit == 0)
+        .unwrap_or(buffer.len());
+    Some(String::from_utf16_lossy(&buffer[..end]))
+}
+#[cfg(not(windows))]
+fn registered_autostart_command(_name: &str) -> Option<String> {
+    None
+}
+#[cfg(not(feature = "native-test"))]
 fn sync_autostart_registration(app: &tauri::AppHandle, enabled: bool) {
     let manager = app.autolaunch();
-    if manager.is_enabled().unwrap_or(false) != enabled {
-        let _ = if enabled {
-            manager.enable()
-        } else {
-            manager.disable()
-        };
+    let os_enabled = manager.is_enabled().unwrap_or(false);
+    #[cfg(windows)]
+    let action = autostart_sync_action(
+        enabled,
+        registered_autostart_command(&app.package_info().name).as_deref(),
+        os_enabled,
+        current_autostart_command().as_deref(),
+    );
+    #[cfg(not(windows))]
+    let action = match (enabled, os_enabled) {
+        (true, false) => AutostartSyncAction::Enable,
+        (false, true) => AutostartSyncAction::Disable,
+        _ => AutostartSyncAction::None,
+    };
+    match action {
+        AutostartSyncAction::Enable => {
+            let _ = manager.enable();
+        }
+        AutostartSyncAction::Disable => {
+            let _ = manager.disable();
+        }
+        AutostartSyncAction::None => {}
     }
 }
 async fn desktop_settings_view(app: &tauri::AppHandle) -> Result<DesktopSettingsView, SafeError> {
@@ -121,26 +218,27 @@ async fn update_desktop_settings(
     let was_enabled = manager
         .is_enabled()
         .map_err(|_| SafeError::new("AUTOSTART_ERROR"))?;
-    if input.autostart_enabled != was_enabled {
-        let result = if input.autostart_enabled {
-            manager.enable()
-        } else {
-            manager.disable()
-        };
-        result.map_err(|_| SafeError::new("AUTOSTART_ERROR"))?;
+    if input.autostart_enabled {
+        // Rewrite on every explicit enable so the entry tracks the executable that is
+        // running now, and so this user action clears any OS-level disable.
+        manager
+            .enable()
+            .map_err(|_| SafeError::new("AUTOSTART_ERROR"))?;
+    } else if was_enabled || registered_autostart_command(&app.package_info().name).is_some() {
+        manager
+            .disable()
+            .map_err(|_| SafeError::new("AUTOSTART_ERROR"))?;
     }
     if let Err(error) = state
         .service
         .update_desktop_settings(input.close_to_tray, input.autostart_enabled)
         .await
     {
-        if input.autostart_enabled != was_enabled {
-            let _ = if was_enabled {
-                manager.enable()
-            } else {
-                manager.disable()
-            };
-        }
+        let _ = if was_enabled {
+            manager.enable()
+        } else {
+            manager.disable()
+        };
         return Err(error);
     }
     let updated = crate::sqlite::StoredDesktopSettings {
@@ -1442,4 +1540,33 @@ pub fn run() {
         }
         _ => {}
     });
+}
+#[cfg(all(windows, test, not(feature = "native-test")))]
+mod autostart_tests {
+    use super::{AutostartSyncAction, autostart_sync_action};
+    const CURRENT: &str = r"C:\Program Files\ConfigCenter\configcenter.exe --silent";
+    const STALE: &str = r"D:\build\src-tauri\target\debug\configcenter.exe --silent";
+    #[test]
+    fn stale_registration_is_migrated_and_first_run_is_registered() {
+        assert_eq!(AutostartSyncAction::Enable, autostart_sync_action(true, Some(STALE), true, Some(CURRENT)));
+        assert_eq!(AutostartSyncAction::Enable, autostart_sync_action(true, None, false, Some(CURRENT)));
+    }
+    #[test]
+    fn current_registration_and_user_disabled_entries_are_left_alone() {
+        assert_eq!(AutostartSyncAction::None, autostart_sync_action(true, Some(CURRENT), true, Some(CURRENT)));
+        assert_eq!(AutostartSyncAction::None, autostart_sync_action(true, Some(STALE), false, Some(CURRENT)));
+        assert_eq!(AutostartSyncAction::None, autostart_sync_action(true, None, false, None));
+    }
+    #[test]
+    fn disabling_removes_any_stored_registration() {
+        assert_eq!(AutostartSyncAction::Disable, autostart_sync_action(false, Some(STALE), false, Some(CURRENT)));
+        assert_eq!(AutostartSyncAction::Disable, autostart_sync_action(false, Some(CURRENT), true, Some(CURRENT)));
+        assert_eq!(AutostartSyncAction::None, autostart_sync_action(false, None, false, Some(CURRENT)));
+    }
+    #[test]
+    fn registry_reader_exposes_the_stored_command_when_present() {
+        if let Some(command) = super::registered_autostart_command("配置中心") {
+            assert!(command.contains("configcenter.exe"), "unexpected registration: {command}");
+        }
+    }
 }

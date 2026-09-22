@@ -1,6 +1,6 @@
 [package]
 name = "configcenter"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.94"
 default-run = "configcenter"
@@ -49,7 +49,7 @@ zeroize = "=1.9.0"
 yaml-rust2 = "=0.12.0"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_System_Com"] }
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_System_Com", "Win32_System_Registry"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Window identity for the capability guard; matches the gtk version Tauri links.
