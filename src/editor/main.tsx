@@ -197,6 +197,90 @@ function IconSun() {
     </svg>
   );
 }
+function IconLeaf() {
+  return (
+    <svg
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path
+        d="M12 21c-5 0-8-3.5-8-9 0-4 2.5-7.5 8-9 5.5 1.5 8 5 8 9 0 5.5-3 9-8 9Z"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M12 21V8M12 12c-2 0-3.5-1-4.5-3M12 15c2 0 3.5-1 4.5-3"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+function ensureForestThemes() {
+  try {
+    monaco.editor.defineTheme("forest-light", {
+      base: "vs",
+      inherit: true,
+      rules: [
+        { token: "string", foreground: "2a8340" },
+        { token: "number", foreground: "b7791f" },
+        { token: "keyword", foreground: "1e5e30" },
+      ],
+      colors: {
+        "editor.background": "#ffffff",
+        "editor.foreground": "#152a1b",
+        "editor.lineHighlightBackground": "#eff8e4",
+        "editorLineNumber.foreground": "#a9bfae",
+        "editorLineNumber.activeForeground": "#2a8340",
+        "editorCursor.foreground": "#2a8340",
+        "editor.selectionBackground": "#d6edb8aa",
+        "editor.lineHighlightBorder": "#00000000",
+        "editorGutter.background": "#f6fbef",
+        "editorWidget.background": "#ffffff",
+        "editorWidget.border": "#d9e4d6",
+        "editorHoverWidget.background": "#f6fbef",
+        "editorIndentGuide.background1": "#e3ecdf",
+        "editorIndentGuide.activeBackground1": "#9ed47e",
+      },
+    });
+    monaco.editor.defineTheme("forest-dark", {
+      base: "vs-dark",
+      inherit: true,
+      rules: [
+        { token: "string", foreground: "a8e6a1" },
+        { token: "number", foreground: "e8b45a" },
+        { token: "keyword", foreground: "7ed957" },
+      ],
+      colors: {
+        "editor.background": "#111f15",
+        "editor.foreground": "#e7f1e6",
+        "editor.lineHighlightBackground": "#17291d",
+        "editorLineNumber.foreground": "#4e6654",
+        "editorLineNumber.activeForeground": "#7ed957",
+        "editorCursor.foreground": "#7ed957",
+        "editor.selectionBackground": "#2a834055",
+        "editor.lineHighlightBorder": "#00000000",
+        "editorGutter.background": "#0f1d13",
+        "editorWidget.background": "#142419",
+        "editorWidget.border": "#243b2a",
+        "editorHoverWidget.background": "#142419",
+        "editorIndentGuide.background1": "#223a29",
+        "editorIndentGuide.activeBackground1": "#3f7a4d",
+      },
+    });
+  } catch {
+    /* 主题已存在时忽略 */
+  }
+}
 const api = {
   spaces: () => invoke<Workspace[]>("list_workspaces"),
   workspace: (workspaceId: string) =>
@@ -348,6 +432,12 @@ function ConfigEditor({
     let observer: ResizeObserver | undefined;
     let model: monaco.editor.ITextModel | undefined;
     try {
+      ensureForestThemes();
+      const dark =
+        document.documentElement.dataset.theme === "dark" ||
+        (!document.documentElement.dataset.theme &&
+          window.matchMedia("(prefers-color-scheme: dark)").matches);
+      monaco.editor.setTheme(dark ? "forest-dark" : "forest-light");
       const initial = normalized(format, value);
       model = monaco.editor.createModel(
         initial,
@@ -357,13 +447,22 @@ function ConfigEditor({
       const instance = monaco.editor.create(host.current!, {
         model,
         fontSize: 14,
-        fontFamily: "Cascadia Code, monospace",
+        fontFamily: "Cascadia Code, Consolas, monospace",
+        fontLigatures: true,
+        lineHeight: 22,
+        padding: { top: 14, bottom: 14 },
         minimap: { enabled: false },
         automaticLayout: false,
         scrollBeyondLastLine: false,
+        smoothScrolling: true,
+        cursorSmoothCaretAnimation: "on",
+        cursorBlinking: "smooth",
+        renderLineHighlight: "all",
+        roundedSelection: true,
         tabFocusMode: true,
         ariaLabel: `${format.toUpperCase()} 正文编辑器`,
         readOnly: frozen,
+        scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10 },
       });
       editor.current = instance;
       const validate = async () => {
@@ -911,7 +1010,10 @@ function Workbench() {
   useEffect(() => {
     if (theme) document.documentElement.dataset.theme = theme;
     else delete document.documentElement.dataset.theme;
-    monaco.editor.setTheme(effectiveTheme === "dark" ? "vs-dark" : "vs");
+    ensureForestThemes();
+    monaco.editor.setTheme(
+      effectiveTheme === "dark" ? "forest-dark" : "forest-light",
+    );
   }, [theme, effectiveTheme]);
   useEffect(() => {
     const query = window.matchMedia("(prefers-color-scheme: dark)");
@@ -1299,7 +1401,7 @@ function Workbench() {
       >
         <h1>
           <span className="brand-mark" aria-hidden="true">
-            C
+            <IconLeaf />
           </span>
           配置中心
         </h1>
@@ -1329,6 +1431,13 @@ function Workbench() {
             ))}
           </div>
         )}
+        <div className="nav-help" aria-label="帮助中心">
+          <h3>帮助中心</h3>
+          <p>本地优先 · 秘密不进历史。遇到问题先看桌面设置与 API 示例。</p>
+          <button type="button" onClick={openSettings}>
+            前往桌面设置
+          </button>
+        </div>
         <button className="close-nav" onClick={() => setNavOpen(false)}>
           关闭导航菜单
         </button>
@@ -1441,6 +1550,10 @@ function Workbench() {
               {spaces.find((item) => item.id === space)?.name || "正在读取空间"}
               {draftId ? ` · ${format.toUpperCase()}` : ""}
             </p>
+            <span className="topbar-subtitle">
+              本地优先 · {configs.length} 个配置 ·{" "}
+              {dirty ? "有未保存更改" : "已与本地同步"}
+            </span>
           </div>
           <div className="topbar-actions">
             <button
