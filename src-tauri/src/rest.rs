@@ -52,26 +52,26 @@ struct RunningInterface {
 }
 pub struct RestInterface {
     running: Mutex<Option<RunningInterface>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "native-test"))]
     test_token_file: Option<PathBuf>,
 }
 impl RestInterface {
     pub fn new() -> Self {
         Self {
             running: Mutex::new(None),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "native-test"))]
             test_token_file: None,
         }
     }
-    #[cfg(test)]
-    fn with_token_file(path: PathBuf) -> Self {
+    #[cfg(any(test, feature = "native-test"))]
+    pub(crate) fn with_token_file(path: PathBuf) -> Self {
         Self {
             running: Mutex::new(None),
             test_token_file: Some(path),
         }
     }
     fn token_file(&self) -> Result<PathBuf, SafeError> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "native-test"))]
         if let Some(path) = self.test_token_file.as_ref() {
             return Ok(path.clone());
         }
@@ -142,7 +142,11 @@ impl RestInterface {
                 token
             }
         };
-        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, DEFAULT_REST_PORT));
+        #[cfg(any(test, feature = "native-test"))]
+        let port = if self.test_token_file.is_some() { 0 } else { DEFAULT_REST_PORT };
+        #[cfg(not(any(test, feature = "native-test")))]
+        let port = DEFAULT_REST_PORT;
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
         let listener = TcpListener::bind(address).await.map_err(|error| {
             if error.kind() == std::io::ErrorKind::AddrInUse {
                 SafeError::new("REST_PORT_OCCUPIED")

@@ -53,12 +53,28 @@ enum WriteCommand {
     DesktopSettings(
         bool,
         bool,
+        String,
+        Instant,
+        oneshot::Sender<Result<(), SafeError>>,
+    ),
+    Preferences(
+        serde_json::Value,
+        String,
         Instant,
         oneshot::Sender<Result<(), SafeError>>,
     ),
     Import(
         Vec<(String, String)>,
         Vec<(SaveRequest, bool)>,
+        Instant,
+        oneshot::Sender<Result<(), SafeError>>,
+    ),
+    SyncImport(
+        Vec<(String, String)>,
+        Vec<(SaveRequest, bool)>,
+        String,
+        String,
+        Vec<DeleteConfigRequest>,
         Instant,
         oneshot::Sender<Result<(), SafeError>>,
     ),
@@ -153,6 +169,7 @@ impl ConfigService {
                     WriteCommand::DesktopSettings(
                         close_to_tray,
                         autostart_enabled,
+                        theme,
                         deadline,
                         response,
                     ) => {
@@ -160,8 +177,16 @@ impl ConfigService {
                             Err(SafeError::new("DB_BUSY"))
                         } else {
                             writer
-                                .update_desktop_settings(close_to_tray, autostart_enabled)
+                                .update_desktop_settings(close_to_tray, autostart_enabled, &theme)
                                 .await
+                        };
+                        let _ = response.send(result);
+                    }
+                    WriteCommand::Preferences(value, expected, deadline, response) => {
+                        let result = if Instant::now() > deadline {
+                            Err(SafeError::new("DB_BUSY"))
+                        } else {
+                            writer.apply_preference_export(&value, &expected).await
                         };
                         let _ = response.send(result);
                     }
@@ -170,6 +195,14 @@ impl ConfigService {
                             Err(SafeError::new("DB_BUSY"))
                         } else {
                             writer.import_batch(workspaces, items).await
+                        };
+                        let _ = response.send(result);
+                    }
+                    WriteCommand::SyncImport(workspaces, items, expected, desired, deletions, deadline, response) => {
+                        let result = if Instant::now() > deadline {
+                            Err(SafeError::new("DB_BUSY"))
+                        } else {
+                            writer.import_batch_checked(workspaces, items, Some((expected, desired, deletions))).await
                         };
                         let _ = response.send(result);
                     }
@@ -615,10 +648,14 @@ impl ConfigService {
     ) -> Result<crate::sqlite::StoredDesktopSettings, SafeError> {
         self.repository.desktop_settings().await
     }
+    pub(crate) async fn preference_export(&self) -> Result<serde_json::Value, SafeError> {
+        self.repository.preference_export().await
+    }
     pub async fn update_desktop_settings(
         &self,
         close_to_tray: bool,
         autostart_enabled: bool,
+        theme: &str,
     ) -> Result<(), SafeError> {
         let deadline = Instant::now() + Duration::from_secs(10);
         let (response, result) = oneshot::channel();
@@ -629,6 +666,36 @@ impl ConfigService {
             sender.send(WriteCommand::DesktopSettings(
                 close_to_tray,
                 autostart_enabled,
+                theme.into(),
+                deadline,
+                response,
+            )),
+        )
+        .await
+        .map_err(|_| SafeError::new("DB_BUSY"))?
+        .map_err(|_| SafeError::new("CLOSED"))?;
+        drop(guard);
+        result
+            .await
+            .map_err(|_| SafeError::new("OUTCOME_UNKNOWN"))?
+    }
+    /// Apply synchronized preferences through the same single-writer queue as
+    /// ordinary desktop saves. The adapter callback runs while holding that slot,
+    /// so a manager request never races a user save.
+    pub async fn apply_preferences(
+        &self,
+        value: serde_json::Value,
+        expected_sha256: &str,
+    ) -> Result<(), SafeError> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let (response, result) = oneshot::channel();
+        let guard = self.sender.lock().await;
+        let sender = guard.as_ref().ok_or_else(|| SafeError::new("CLOSED"))?;
+        tokio::time::timeout_at(
+            tokio::time::Instant::from_std(deadline),
+            sender.send(WriteCommand::Preferences(
+                value,
+                expected_sha256.into(),
                 deadline,
                 response,
             )),
@@ -643,6 +710,67 @@ impl ConfigService {
     }
     pub async fn export_timestamp(&self) -> Result<String, SafeError> {
         self.repository.utc_timestamp().await
+    }
+    pub(crate) async fn config_snapshot(&self) -> Result<serde_json::Value, SafeError> {
+        self.repository.config_snapshot().await
+    }
+    pub(crate) async fn apply_config_snapshot(&self, value: serde_json::Value, expected: &str) -> Result<(), SafeError> {
+        use std::collections::{BTreeMap, BTreeSet};
+        let incoming = crate::config_sync::Snapshot::parse(value)?;
+        let desired = ai_config_sync::digest(&incoming.value()?).map_err(|_| SafeError::new("SYNC_FILE_TOO_LARGE"))?;
+        let current_value = self.config_snapshot().await?;
+        if ai_config_sync::digest(&current_value).map_err(|_| SafeError::new("SYNC_FILE_TOO_LARGE"))? != expected {
+            return Err(SafeError::new("SYNC_LOCAL_CHANGED"));
+        }
+        let current = crate::config_sync::Snapshot::parse(current_value)?;
+        let current: BTreeMap<_, _> = current.configs.into_iter().map(|config| ((config.space.clone(), config.name.clone()), config)).collect();
+        let mut workspaces: BTreeMap<_, _> = self.list_workspaces().await?.into_iter().map(|space| (space.name, space.id)).collect();
+        let mut added_spaces = Vec::new();
+        let mut items = Vec::new();
+        let mut retained = BTreeSet::new();
+        for config in incoming.configs {
+            let key = (config.space.clone(), config.name.clone());
+            retained.insert(key.clone());
+            if current.get(&key) == Some(&config) { continue; }
+            let workspace_id = match workspaces.get(&config.space) {
+                Some(id) => id.clone(),
+                None => {
+                    let id = new_id()?;
+                    added_spaces.push((id.clone(), config.space.clone()));
+                    workspaces.insert(config.space.clone(), id.clone());
+                    id
+                }
+            };
+            let previous = self.repository.read_by_space_and_name(&workspace_id, &config.name).await?;
+            if previous.as_ref().is_some_and(|view| view.format == "json" && crate::secrets::references(&view.body).map_or(true, |refs| !refs.is_empty())) {
+                return Err(SafeError::new("SECRET_BOUNDARY"));
+            }
+            let update = previous.is_some();
+            let mut request = SaveRequest {
+                workspace_id, config_id: match &previous { Some(view) => view.config_id.clone(), None => new_id()? },
+                name: config.name, format: config.format, body: config.body,
+                expected_revision: previous.map(|view| view.revision_id), correlation_id: new_id()?,
+            };
+            if update { validate_update(&mut request)?; } else { validate_create(&mut request)?; }
+            items.push((request, update));
+        }
+        let mut deletions = Vec::new();
+        for (key, config) in current {
+            if retained.contains(&key) { continue; }
+            let workspace_id = workspaces.get(&config.space).ok_or_else(|| SafeError::new("SYNC_LOCAL_CHANGED"))?;
+            let view = self.repository.read_by_space_and_name(workspace_id, &config.name).await?
+                .ok_or_else(|| SafeError::new("SYNC_LOCAL_CHANGED"))?;
+            deletions.push(DeleteConfigRequest { workspace_id: workspace_id.clone(), config_id: view.config_id, expected_revision: view.revision_id });
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let (response, result) = oneshot::channel();
+        let guard = self.sender.lock().await;
+        let sender = guard.as_ref().ok_or_else(|| SafeError::new("CLOSED"))?;
+        tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), sender.send(WriteCommand::SyncImport(
+            added_spaces, items, expected.into(), desired, deletions, deadline, response,
+        ))).await.map_err(|_| SafeError::new("DB_BUSY"))?.map_err(|_| SafeError::new("CLOSED"))?;
+        drop(guard);
+        result.await.map_err(|_| SafeError::new("OUTCOME_UNKNOWN"))?
     }
     pub async fn export_archive(&self) -> Result<ExportedArchive, SafeError> {
         let exported_at = self.repository.utc_timestamp().await?;

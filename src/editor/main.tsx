@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import * as monaco from "monaco-editor/editor/editor.api";
 import {
   jsonDefaults,
@@ -25,6 +26,8 @@ import type {
   ImportPreviewView,
   ImportResultView,
   LocalHttpTestResult,
+  PreferenceSyncRequest,
+  PreferenceSyncView,
   ReadConfigResult,
   RenameWorkspaceRequest,
   RestInterfaceStatus,
@@ -32,9 +35,18 @@ import type {
   SaveRequest,
   Workspace,
 } from "../shared/contracts";
+import {
+  blockNativeContextMenu,
+  dragTitlebar,
+  resizeDirections,
+  resizeWindow,
+  withDesktopWindow,
+} from "../shared/desktop";
 import "./tokens.css";
 import { reduceSaveState, type SaveEvent, type SaveState } from "./save-state";
 import { runCurrentValidation } from "./validation-state";
+import { ContextMenu, type ContextMenuItem } from "./context-menu";
+import { ApiExampleTabs, type ApiExampleSection } from "./api-example-tabs";
 
 self.MonacoEnvironment = {
   getWorker: (_id, label) =>
@@ -101,7 +113,25 @@ const message: Record<string, string> = {
   ARCHIVE_CHANGED: "所选文件在预检后发生变化，请重新选择并预检。",
   ARCHIVE_STALE: "本次导入预检已过期或已提交，请重新预检。",
   EXPORT_FAILED: "导出失败，无法写入目标文件。请检查目标路径与磁盘空间后重试。",
+  SYNC_CONFIG: "应用偏好同步暂不可用。请检查本机同步目录后重启应用。",
+  SYNC_UNAVAILABLE: "应用偏好同步尚未启动。",
+  SYNC_BUSY: "同步正在运行或另一个实例已占用偏好同步。",
+  SYNC_LOCAL_CHANGED: "本地内容已变化，本次同步未完成。当前内容已保留，请检查并合并后重试。",
+  SYNC_SETTINGS: "同步的偏好格式不受支持，本次配置未应用。",
+  SYNC_STORAGE: "无法写入本地偏好，本次远端配置未应用。",
+  SYNC_ITEM_MISSING: "此应用尚未在管理器中注册。",
+  SYNC_DISABLED: "请先在本机启用此应用的同步。",
+  SYNC_FILE_TOO_LARGE: "偏好数据超出同步大小限制。",
+  SYNC_APPLICATION_OFFLINE: "应用未运行或同步接口无法连接。",
+  SYNC_CALLBACK: "同步接口返回了无效响应。",
+  SYNC_FAILED: "同步未完成。请检查管理器状态后重试。",
+  AGENT_UNAVAILABLE: "AI 配置管理器未运行。",
+  AGENT_PROTOCOL: "管理器返回了无法识别的响应。",
+  UNAUTHORIZED: "管理器拒绝了同步令牌。",
 };
+function syncMessage(code: string): string {
+  return message[code] ?? message.SYNC_FAILED;
+}
 function safeError(value: unknown): SafeError {
   if (
     value &&
@@ -197,84 +227,147 @@ function IconSun() {
     </svg>
   );
 }
-function IconLeaf() {
+function IconView({ grid }: { grid: boolean }) {
   return (
     <svg
       width="18"
       height="18"
-      viewBox="0 0 24 24"
+      viewBox="0 0 18 18"
+      aria-hidden="true"
+      focusable="false"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.4"
+    >
+      {grid ? (
+        <path d="M2 2h5v5H2zM11 2h5v5h-5zM2 11h5v5H2zM11 11h5v5h-5z" />
+      ) : (
+        <path d="M2 3h2v2H2zM7 4h9M2 8h2v2H2zM7 9h9M2 13h2v2H2zM7 14h9" />
+      )}
+    </svg>
+  );
+}
+function IconMinus() {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 12 12"
       aria-hidden="true"
       focusable="false"
     >
       <path
-        d="M12 21c-5 0-8-3.5-8-9 0-4 2.5-7.5 8-9 5.5 1.5 8 5 8 9 0 5.5-3 9-8 9Z"
+        d="M1.5 6h9"
         fill="none"
         stroke="currentColor"
-        strokeWidth="1.9"
+        strokeWidth="1.5"
         strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M12 21V8M12 12c-2 0-3.5-1-4.5-3M12 15c2 0 3.5-1 4.5-3"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
       />
     </svg>
   );
 }
-function ensureForestThemes() {
+function IconMaximize() {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 12 12"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <rect
+        x="2"
+        y="2"
+        width="8"
+        height="8"
+        rx="1"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+      />
+    </svg>
+  );
+}
+function IconRestore() {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 12 12"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path
+        d="M4.5 1.5h5v5"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <rect
+        x="1.5"
+        y="4"
+        width="6"
+        height="6"
+        rx="1"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+      />
+    </svg>
+  );
+}
+function ensureTechThemes() {
   try {
-    monaco.editor.defineTheme("forest-light", {
+    monaco.editor.defineTheme("tech-light", {
       base: "vs",
       inherit: true,
       rules: [
-        { token: "string", foreground: "2a8340" },
-        { token: "number", foreground: "b7791f" },
-        { token: "keyword", foreground: "1e5e30" },
+        { token: "string", foreground: "7c3aed" },
+        { token: "number", foreground: "ea580c" },
+        { token: "keyword", foreground: "5a2ee0" },
       ],
       colors: {
         "editor.background": "#ffffff",
-        "editor.foreground": "#152a1b",
-        "editor.lineHighlightBackground": "#eff8e4",
-        "editorLineNumber.foreground": "#a9bfae",
-        "editorLineNumber.activeForeground": "#2a8340",
-        "editorCursor.foreground": "#2a8340",
-        "editor.selectionBackground": "#d6edb8aa",
+        "editor.foreground": "#1a1b2e",
+        "editor.lineHighlightBackground": "#f3efff",
+        "editorLineNumber.foreground": "#b6bacb",
+        "editorLineNumber.activeForeground": "#6d3df5",
+        "editorCursor.foreground": "#6d3df5",
+        "editor.selectionBackground": "#6d3df52e",
         "editor.lineHighlightBorder": "#00000000",
-        "editorGutter.background": "#f6fbef",
+        "editorGutter.background": "#f7f5ff",
         "editorWidget.background": "#ffffff",
-        "editorWidget.border": "#d9e4d6",
-        "editorHoverWidget.background": "#f6fbef",
-        "editorIndentGuide.background1": "#e3ecdf",
-        "editorIndentGuide.activeBackground1": "#9ed47e",
+        "editorWidget.border": "#dfe3ec",
+        "editorHoverWidget.background": "#f7f5ff",
+        "editorIndentGuide.background1": "#e5e2f5",
+        "editorIndentGuide.activeBackground1": "#a78bfa",
       },
     });
-    monaco.editor.defineTheme("forest-dark", {
+    monaco.editor.defineTheme("tech-dark", {
       base: "vs-dark",
       inherit: true,
       rules: [
-        { token: "string", foreground: "a8e6a1" },
-        { token: "number", foreground: "e8b45a" },
-        { token: "keyword", foreground: "7ed957" },
+        { token: "string", foreground: "c4b5fd" },
+        { token: "number", foreground: "ff8a3d" },
+        { token: "keyword", foreground: "8b5cf6" },
       ],
       colors: {
-        "editor.background": "#111f15",
-        "editor.foreground": "#e7f1e6",
-        "editor.lineHighlightBackground": "#17291d",
-        "editorLineNumber.foreground": "#4e6654",
-        "editorLineNumber.activeForeground": "#7ed957",
-        "editorCursor.foreground": "#7ed957",
-        "editor.selectionBackground": "#2a834055",
+        "editor.background": "#131728",
+        "editor.foreground": "#eceef7",
+        "editor.lineHighlightBackground": "#1a2036",
+        "editorLineNumber.foreground": "#4a5170",
+        "editorLineNumber.activeForeground": "#a78bfa",
+        "editorCursor.foreground": "#a78bfa",
+        "editor.selectionBackground": "#8b5cf655",
         "editor.lineHighlightBorder": "#00000000",
-        "editorGutter.background": "#0f1d13",
-        "editorWidget.background": "#142419",
-        "editorWidget.border": "#243b2a",
-        "editorHoverWidget.background": "#142419",
-        "editorIndentGuide.background1": "#223a29",
-        "editorIndentGuide.activeBackground1": "#3f7a4d",
+        "editorGutter.background": "#10142b",
+        "editorWidget.background": "#161b31",
+        "editorWidget.border": "#272e49",
+        "editorHoverWidget.background": "#161b31",
+        "editorIndentGuide.background1": "#26304f",
+        "editorIndentGuide.activeBackground1": "#6d5bd0",
       },
     });
   } catch {
@@ -318,6 +411,8 @@ const api = {
   desktop: () => invoke<DesktopSettings>("get_desktop_settings"),
   updateDesktop: (input: DesktopSettingsInput) =>
     invoke<DesktopSettings>("update_desktop_settings", { input }),
+  preferenceSync: (request: PreferenceSyncRequest) =>
+    invoke<PreferenceSyncView>("sync_preferences", { request }),
   accessToken: () => invoke<AccessTokenView>("get_access_token"),
   updateAccessToken: (token: string | null) =>
     invoke<AccessTokenView>("update_access_token", { token }),
@@ -432,20 +527,24 @@ function ConfigEditor({
     let observer: ResizeObserver | undefined;
     let model: monaco.editor.ITextModel | undefined;
     try {
-      ensureForestThemes();
+      ensureTechThemes();
       const dark =
         document.documentElement.dataset.theme === "dark" ||
         (!document.documentElement.dataset.theme &&
           window.matchMedia("(prefers-color-scheme: dark)").matches);
-      monaco.editor.setTheme(dark ? "forest-dark" : "forest-light");
+      monaco.editor.setTheme(dark ? "tech-dark" : "tech-light");
       const initial = normalized(format, value);
       model = monaco.editor.createModel(
         initial,
         format === "json" ? "json" : "plaintext",
         monaco.Uri.parse(`configcenter://local/${modelId}.${format}`),
       );
+      model.updateOptions({ tabSize: 2, indentSize: 2, insertSpaces: true });
       const instance = monaco.editor.create(host.current!, {
         model,
+        tabSize: 2,
+        insertSpaces: true,
+        detectIndentation: false,
         fontSize: 14,
         fontFamily: "Cascadia Code, Consolas, monospace",
         fontLigatures: true,
@@ -459,7 +558,7 @@ function ConfigEditor({
         cursorBlinking: "smooth",
         renderLineHighlight: "all",
         roundedSelection: true,
-        tabFocusMode: true,
+        tabFocusMode: false,
         ariaLabel: `${format.toUpperCase()} 正文编辑器`,
         readOnly: frozen,
         scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10 },
@@ -651,6 +750,25 @@ function Problems({
   );
 }
 
+const settingsTabs = [
+  { id: "general", label: "常规" },
+  { id: "sync", label: "同步" },
+  { id: "api", label: "API" },
+  { id: "spaces", label: "空间" },
+  { id: "import-export", label: "导入与导出" },
+] as const;
+type SettingsTab = (typeof settingsTabs)[number]["id"];
+type ListContextTarget =
+  | { kind: "spaces" }
+  | { kind: "space"; workspace: Workspace }
+  | { kind: "configs" }
+  | { kind: "config"; config: ConfigView };
+type ListContextState = ListContextTarget & {
+  x: number;
+  y: number;
+  trigger: HTMLElement;
+};
+
 function Workbench() {
   const [spaces, setSpaces] = useState<Workspace[]>([]),
     [space, setSpace] = useState(""),
@@ -675,10 +793,20 @@ function Workbench() {
     [settingsSaving, setSettingsSaving] = useState(false),
     [closeToTray, setCloseToTray] = useState(true),
     [autostartEnabled, setAutostartEnabled] = useState(true),
+    [preferenceSync, setPreferenceSync] = useState<PreferenceSyncView | null>(
+      null,
+    ),
+    [preferenceSyncBusy, setPreferenceSyncBusy] = useState(false),
+    [preferenceSyncError, setPreferenceSyncError] = useState(""),
     [editorEpoch, setEditorEpoch] = useState(0),
+    [settingsTab, setSettingsTab] = useState<SettingsTab>("general"),
+    [listView, setListView] = useState<"list" | "grid">(() =>
+      localStorage.getItem("configcenter-list-view") === "grid" ? "grid" : "list",
+    ),
     [listOpen, setListOpen] = useState(false),
     [navOpen, setNavOpen] = useState(false),
     [newMenuOpen, setNewMenuOpen] = useState(false),
+    [contextMenu, setContextMenu] = useState<ListContextState | null>(null),
     [restStatus, setRestStatus] = useState<RestInterfaceStatus | null>(null),
     [restToken, setRestToken] = useState(""),
     [tokenDraft, setTokenDraft] = useState(""),
@@ -709,6 +837,9 @@ function Workbench() {
     ),
     [deleting, setDeleting] = useState(false),
     [deleteError, setDeleteError] = useState(""),
+    [pendingConfigDelete, setPendingConfigDelete] = useState<ConfigView | null>(
+      null,
+    ),
     [pendingSpaceDelete, setPendingSpaceDelete] = useState<Workspace | null>(
       null,
     );
@@ -717,12 +848,19 @@ function Workbench() {
     submitted: null,
     committed: null,
   });
+  const settingsBaseline = useRef<DesktopSettings>({
+    closeToTray: true,
+    autostartEnabled: true,
+    theme: "system",
+  });
+  const settingsDraft = useRef({ closeToTray: true, autostartEnabled: true });
+  settingsDraft.current = { closeToTray, autostartEnabled };
+  const themeMigrated = useRef(false);
   const flowRef = useRef(flow);
   const discardDialog = useRef<HTMLDialogElement>(null),
     apiDialog = useRef<HTMLDialogElement>(null),
     settingsDialog = useRef<HTMLDialogElement>(null),
     importDialog = useRef<HTMLDialogElement>(null),
-    spaceDialog = useRef<HTMLDialogElement>(null),
     deleteDialog = useRef<HTMLDialogElement>(null),
     spaceDeleteDialog = useRef<HTMLDialogElement>(null),
     newMenuRef = useRef<HTMLDivElement>(null),
@@ -769,16 +907,48 @@ function Workbench() {
     setFlow(next);
     return next;
   };
-  const applySettings = (next: DesktopSettings) => {
-    setCloseToTray(next.closeToTray);
-    setAutostartEnabled(next.autostartEnabled);
+  const applySettings = (next: DesktopSettings, preserveDraft = false) => {
+    const draft = settingsDraft.current;
+    const baseline = settingsBaseline.current;
+    const dirty =
+      draft.closeToTray !== baseline.closeToTray ||
+      draft.autostartEnabled !== baseline.autostartEnabled;
+    settingsBaseline.current = next;
+    if (!preserveDraft || !dirty) {
+      setCloseToTray(next.closeToTray);
+      setAutostartEnabled(next.autostartEnabled);
+    }
+    // The persisted preference is authoritative; localStorage only seeds the
+    // first paint before the backend responds and is migrated once below.
+    setTheme(next.theme === "system" ? null : next.theme);
   };
-  const refreshSettings = async () => {
+  const refreshSettings = async (preserveDraft = false) => {
     try {
-      applySettings(await api.desktop());
+      applySettings(await api.desktop(), preserveDraft);
       setSettingsError("");
     } catch (reason) {
       setSettingsError(safeError(reason).message);
+    }
+  };
+  const refreshPreferenceSync = async () => {
+    try {
+      setPreferenceSync(await api.preferenceSync({ action: "status" }));
+      setPreferenceSyncError("");
+    } catch (reason) {
+      setPreferenceSync(null);
+      setPreferenceSyncError(safeError(reason).message);
+    }
+  };
+  const updatePreferenceSync = async (request: PreferenceSyncRequest) => {
+    if (preferenceSyncBusy) return;
+    setPreferenceSyncBusy(true);
+    try {
+      setPreferenceSync(await api.preferenceSync(request));
+      setPreferenceSyncError("");
+    } catch (reason) {
+      setPreferenceSyncError(safeError(reason).message);
+    } finally {
+      setPreferenceSyncBusy(false);
     }
   };
   const confirmAction = (action: () => void) => {
@@ -814,7 +984,9 @@ function Workbench() {
     try {
       const all = await api.spaces();
       setSpaces(all);
-      const current = target || space || all[0]?.id;
+      const current =
+        [target, space].find((id) => all.some((item) => item.id === id)) ||
+        all[0]?.id;
       if (!current) throw Error();
       setSpace(current);
       setConfigs(await api.list(current));
@@ -825,6 +997,21 @@ function Workbench() {
       setSpacesLoading(false);
     }
   };
+  useEffect(() => {
+    let disposed = false;
+    let stop: (() => void) | undefined;
+    void listen("configcenter:configs-changed", () => {
+      void loadList(space);
+      if (selected) setError({
+        code: "REVISION_CONFLICT",
+        message: "配置已通过同步更新，当前编辑内容已保留。请重新读取最新版本后继续编辑。",
+      });
+    }).then((next) => {
+      if (disposed) next();
+      else stop = next;
+    }).catch(() => {});
+    return () => { disposed = true; stop?.(); };
+  }, [space, selected?.configId]);
   const accept = (view: ConfigView) => {
     setSelected(view);
     setDraftId(view.configId);
@@ -838,7 +1025,13 @@ function Workbench() {
     );
     setError(null);
   };
-  const read = async (configId: string) => {
+  const focusConfigName = () =>
+    requestAnimationFrame(() => {
+      const input = document.getElementById("config-name") as HTMLInputElement | null;
+      input?.focus();
+      input?.select();
+    });
+  const read = async (configId: string, rename = false) => {
     setReadLoading(true);
     try {
       const view = await api.read(space, configId);
@@ -848,6 +1041,7 @@ function Workbench() {
       setEditorEpoch((value) => value + 1);
       transition({ type: "reset", dirty: false });
       setListOpen(false);
+      if (rename) focusConfigName();
     } catch (reason) {
       setError(safeError(reason));
     } finally {
@@ -972,7 +1166,25 @@ function Workbench() {
   };
   useEffect(() => {
     void loadList();
-    void refreshSettings();
+    void (async () => {
+      await refreshSettings();
+      if (themeMigrated.current) return;
+      themeMigrated.current = true;
+      const cached = localStorage.getItem("configcenter-theme");
+      if (cached !== "light" && cached !== "dark") return;
+      localStorage.removeItem("configcenter-theme");
+      if (settingsBaseline.current.theme !== "system") return;
+      try {
+        applySettings(
+          await api.updateDesktop({
+            ...settingsBaseline.current,
+            theme: cached,
+          }),
+        );
+      } catch {
+        /* Keep the system theme when the one-time migration cannot persist. */
+      }
+    })();
   }, []);
   useEffect(() => {
     let disposed = false;
@@ -997,6 +1209,25 @@ function Workbench() {
     };
   }, []);
   useEffect(() => {
+    let disposed = false;
+    let stop: (() => void) | undefined;
+    void listen("configcenter:preferences-changed", () => {
+      // Keep an open settings draft; a remote change only refreshes the theme
+      // in that case.
+      void refreshSettings(true);
+      void refreshPreferenceSync();
+    })
+      .then((next) => {
+        if (disposed) next();
+        else stop = next;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      stop?.();
+    };
+  }, []);
+  useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
         event.preventDefault();
@@ -1006,13 +1237,36 @@ function Workbench() {
     window.addEventListener("keydown", shortcut, true);
     return () => window.removeEventListener("keydown", shortcut, true);
   }, []);
+  useEffect(blockNativeContextMenu, []);
+  useEffect(() => {
+    setContextMenu(null);
+  }, [space, saving, readLoading, deleting, listLoading]);
+  const showContextMenu = (
+    event: MouseEvent<HTMLElement>,
+    target: ListContextTarget,
+  ) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (saving || readLoading || deleting || listLoading) return;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    setNewMenuOpen(false);
+    setContextMenu({
+      ...target,
+      x: event.clientX || bounds.left,
+      y: event.clientY || bounds.top + Math.min(bounds.height, 36),
+      trigger: event.currentTarget,
+    });
+  };
+  useEffect(() => {
+    localStorage.setItem("configcenter-list-view", listView);
+  }, [listView]);
   const effectiveTheme = theme ?? (systemDark ? "dark" : "light");
   useEffect(() => {
     if (theme) document.documentElement.dataset.theme = theme;
     else delete document.documentElement.dataset.theme;
-    ensureForestThemes();
+    ensureTechThemes();
     monaco.editor.setTheme(
-      effectiveTheme === "dark" ? "forest-dark" : "forest-light",
+      effectiveTheme === "dark" ? "tech-dark" : "tech-light",
     );
   }, [theme, effectiveTheme]);
   useEffect(() => {
@@ -1040,17 +1294,71 @@ function Workbench() {
   }, [newMenuOpen]);
   const toggleTheme = () => {
     const next = effectiveTheme === "dark" ? "light" : "dark";
-    localStorage.setItem("configcenter-theme", next);
     setTheme(next);
+    const baseline = settingsBaseline.current;
+    void api
+      .updateDesktop({ ...baseline, theme: next })
+      .then((saved) => {
+        settingsBaseline.current = saved;
+        setSettingsError("");
+        void refreshPreferenceSync();
+      })
+      .catch((reason) => {
+        setTheme(baseline.theme === "system" ? null : baseline.theme);
+        setSettingsError(safeError(reason).message);
+      });
   };
+  const [maximized, setMaximized] = useState(false);
+  const syncMaximized = () =>
+    withDesktopWindow(async (win) => setMaximized(await win.isMaximized()));
+  const minimizeWindow = () => withDesktopWindow((win) => win.minimize());
+  const toggleMaximizeWindow = () =>
+    withDesktopWindow(async (win) => {
+      await win.toggleMaximize();
+      setMaximized(await win.isMaximized());
+    });
+  const closeWindow = () => withDesktopWindow((win) => win.close());
+  useEffect(() => {
+    void syncMaximized();
+    let unlistenResize: (() => void) | undefined;
+    let unlistenFocus: (() => void) | undefined;
+    try {
+      const win = getCurrentWindow();
+      void win
+        .onResized(() => void syncMaximized())
+        .then((fn) => {
+          unlistenResize = fn;
+        })
+        .catch(() => {});
+      // 托盘隐藏/重现不产生 resize：聚焦时也同步一次，避免图标滞留。
+      void win
+        .onFocusChanged(() => void syncMaximized())
+        .then((fn) => {
+          unlistenFocus = fn;
+        })
+        .catch(() => {});
+    } catch {
+      /* 非 Tauri 环境忽略 */
+    }
+    return () => {
+      unlistenResize?.();
+      unlistenFocus?.();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   saveAction.current = save;
   const saveDesktop = async () => {
     setSettingsSaving(true);
     try {
       applySettings(
-        await api.updateDesktop({ closeToTray, autostartEnabled }),
+        await api.updateDesktop({
+          closeToTray,
+          autostartEnabled,
+          theme: theme ?? "system",
+        }),
       );
       setSettingsError("");
+      void refreshPreferenceSync();
     } catch (reason) {
       setSettingsError(safeError(reason).message);
     } finally {
@@ -1071,10 +1379,12 @@ function Workbench() {
       if (error.code !== "TOKEN_MISSING") setTokenError(error.message);
     }
   };
-  const openSettings = () => {
+  const openSettings = (tab: SettingsTab = "general") => {
+    setSettingsTab(tab);
     setSettingsError("");
     setArchiveNotice("");
     setArchiveError("");
+    void refreshPreferenceSync();
     void loadAccessToken();
     settingsDialog.current?.showModal();
   };
@@ -1267,31 +1577,138 @@ function Workbench() {
       ? `curl --request DELETE --url "${endpoint}" \\\n  --header "Authorization: Bearer ${restToken}" \\\n  --header "If-Match: \\"${revision}\\""`
       : "";
   const archiveBase = restStatus?.baseUrl || "http://127.0.0.1:6329/api/v1";
-  const archiveExamples = (
-    <>
-      <h3>导出全部配置（GET，zip）</h3>
-      <p>
-        响应正文即 zip 压缩包（application/zip）；含秘密引用的字段脱敏为占位符，不含秘密值。
-      </p>
-      <pre>{`curl --request GET --url "${archiveBase}/export" \\\n  --header "Authorization: Bearer ${restToken}" \\\n  --output configcenter-export.zip`}</pre>
-      <h3>导入预检（POST，body 为 zip）</h3>
-      <p>预检不写数据库，返回空间/配置的新建、覆盖与跳过明细及 sha256。</p>
-      <pre>{`curl --request POST --url "${archiveBase}/import/preview" \\\n  --header "Authorization: Bearer ${restToken}" \\\n  --header "Content-Type: application/zip" \\\n  --data-binary "@configcenter-export.zip"`}</pre>
-      <h3>导入提交（POST，body 为同一 zip）</h3>
-      <p>
-        提交时重新解析并校验；可带 If-Match:
-        "&lt;sha256&gt;"（预检返回的 sha256）确保文件未被替换。整个导入为单个事务。
-      </p>
-      <pre>{`curl --request POST --url "${archiveBase}/import/commit" \\\n  --header "Authorization: Bearer ${restToken}" \\\n  --header "Content-Type: application/zip" \\\n  --header "If-Match: \\"<sha256>\\"" \\\n  --data-binary "@configcenter-export.zip"`}</pre>
-    </>
-  );
-  const openSpaceDialog = () => {
-    setSpaceDialogError("");
-    setNewSpaceName("");
-    setEditingSpaceId(null);
-    setEditingSpaceName("");
-    spaceDialog.current?.showModal();
-  };
+  const configApiHint = <p>选择并保存一个配置后，即可查看该配置的请求示例。</p>;
+  const apiExamples: ApiExampleSection[] = [
+    {
+      id: "health",
+      label: "健康检查",
+      content: <><h3>健康检查（GET）</h3><pre>{curlHealth}</pre></>,
+    },
+    {
+      id: "read",
+      label: "全量读取",
+      content: endpoint ? (
+        <>
+          <p>
+            响应体即配置内容本身（JSON），YAML 会转换为 JSON；响应头
+            x-revision-id 为修订号，写入时作为 If-Match 使用。
+          </p>
+          <h3>curl（全量读取）</h3>
+          <pre>{curl}</pre>
+          <h3>PowerShell（全量读取）</h3>
+          <pre>{powershell}</pre>
+          <h3>HTTP（全量读取）</h3>
+          <pre>{httpFull}</pre>
+        </>
+      ) : configApiHint,
+    },
+    {
+      id: "field",
+      label: "字段读取",
+      content: !endpoint ? configApiHint : pathEndpoint && fieldExample ? (
+        <>
+          <h3>curl（JSONPath 字段读取）</h3>
+          <pre>{`curl --request GET --url "${pathEndpoint}" --header "Authorization: Bearer ${restToken}"`}</pre>
+          <h3>PowerShell（JSONPath 字段读取）</h3>
+          <pre>{powershellField}</pre>
+          <h3>HTTP（JSONPath 字段读取）</h3>
+          <pre>{http}</pre>
+          <h3>返回示例</h3>
+          <pre>{JSON.stringify(fieldExample.value, null, 2)}</pre>
+        </>
+      ) : <p>当前配置没有可用于示例的字段，请选择包含字段值的配置。</p>,
+    },
+    {
+      id: "create",
+      label: "创建配置",
+      content: endpoint ? (
+        <>
+          <h3>创建配置（POST）</h3>
+          <p>请求体即配置原文，JSONPath 路径可逐步新增；新建配置不要包含秘密引用。</p>
+          <pre>{curlCreate}</pre>
+        </>
+      ) : configApiHint,
+    },
+    {
+      id: "update",
+      label: "修改配置",
+      content: endpoint ? (
+        <>
+          <h3>JSONPath 部分修改（PATCH）</h3>
+          <p>
+            body 使用 jsonPath + value 设置字段，或 jsonPath + op:remove
+            删除字段；patches 数组可一次提交多个修改。必须带 If-Match。
+          </p>
+          <pre>{curlPatch}</pre>
+        </>
+      ) : configApiHint,
+    },
+    {
+      id: "delete",
+      label: "删除配置",
+      content: endpoint ? (
+        <>
+          <h3>删除配置（DELETE）</h3>
+          <p>软删除：本地修订仍保留，之后可重新创建同名配置。</p>
+          <pre>{curlDelete}</pre>
+        </>
+      ) : configApiHint,
+    },
+    {
+      id: "export",
+      label: "导出全部配置",
+      content: (
+        <>
+          <h3>导出全部配置（GET，zip）</h3>
+          <p>响应正文即 zip 压缩包（application/zip）；含秘密引用的字段脱敏为占位符，不含秘密值。</p>
+          <pre>{`curl --request GET --url "${archiveBase}/export" \\\n  --header "Authorization: Bearer ${restToken}" \\\n  --output configcenter-export.zip`}</pre>
+        </>
+      ),
+    },
+    {
+      id: "import-preview",
+      label: "导入预检",
+      content: (
+        <>
+          <h3>导入预检（POST，body 为 zip）</h3>
+          <p>预检不写数据库，返回空间/配置的新建、覆盖与跳过明细及 sha256。</p>
+          <pre>{`curl --request POST --url "${archiveBase}/import/preview" \\\n  --header "Authorization: Bearer ${restToken}" \\\n  --header "Content-Type: application/zip" \\\n  --data-binary "@configcenter-export.zip"`}</pre>
+        </>
+      ),
+    },
+    {
+      id: "import-commit",
+      label: "导入提交",
+      content: (
+        <>
+          <h3>导入提交（POST，body 为同一 zip）</h3>
+          <p>
+            提交时重新解析并校验；可带 If-Match:
+            "&lt;sha256&gt;"（预检返回的 sha256）确保文件未被替换。整个导入为单个事务。
+          </p>
+          <pre>{`curl --request POST --url "${archiveBase}/import/commit" \\\n  --header "Authorization: Bearer ${restToken}" \\\n  --header "Content-Type: application/zip" \\\n  --header "If-Match: \\"<sha256>\\"" \\\n  --data-binary "@configcenter-export.zip"`}</pre>
+        </>
+      ),
+    },
+    {
+      id: "test",
+      label: "测试读取",
+      content: endpoint ? (
+        <div className="api-test">
+          <button
+            id="api-test"
+            className="primary"
+            disabled={apiTesting || !restToken}
+            onClick={() => void testRest()}
+          >
+            {apiTesting ? "正在测试…" : "测试读取"}
+          </button>
+          <p>测试按钮仅执行当前配置的 GET 读取。</p>
+          {apiTestResult && <pre aria-live="polite">{apiTestResult}</pre>}
+        </div>
+      ) : configApiHint,
+    },
+  ];
   const createSpaceInDialog = async () => {
     const trimmed = newSpaceName.trim();
     if (!trimmed || saving || readLoading) return;
@@ -1342,6 +1759,7 @@ function Workbench() {
     const item = pendingSpaceDelete;
     if (!item || deleting) return;
     setDeleting(true);
+    setSpaceDialogError("");
     try {
       await api.deleteWorkspace({ workspaceId: item.id });
       setPendingSpaceDelete(null);
@@ -1354,30 +1772,36 @@ function Workbench() {
         setSpaces((items) => items.filter((entry) => entry.id !== item.id));
       }
     } catch (reason) {
-      setPendingSpaceDelete(null);
-      spaceDeleteDialog.current?.close();
       setSpaceDialogError(safeError(reason).message);
     } finally {
       setDeleting(false);
     }
   };
+  const requestDeleteConfig = (config: ConfigView) => {
+    setPendingConfigDelete(config);
+    setDeleteError("");
+    deleteDialog.current?.showModal();
+  };
   const removeConfig = async () => {
-    if (!selected || deleting) return;
+    const config = pendingConfigDelete;
+    if (!config || deleting) return;
     setDeleting(true);
     setDeleteError("");
     try {
       await api.deleteConfig({
-        workspaceId: selected.workspaceId,
-        configId: selected.configId,
-        expectedRevision: selected.revisionId,
+        workspaceId: config.workspaceId,
+        configId: config.configId,
+        expectedRevision: config.revisionId,
       });
       setConfigs((items) =>
-        items.filter((item) => item.configId !== selected.configId),
+        items.filter((item) => item.configId !== config.configId),
       );
-      setSelected(null);
-      setDraftId(null);
-      setSecretPaths("");
-      transition({ type: "reset", dirty: false });
+      if (selected?.configId === config.configId) {
+        setSelected(null);
+        setDraftId(null);
+        setSecretPaths("");
+        transition({ type: "reset", dirty: false });
+      }
       deleteDialog.current?.close();
     } catch (reason) {
       setDeleteError(safeError(reason).message);
@@ -1385,8 +1809,98 @@ function Workbench() {
       setDeleting(false);
     }
   };
+  const switchSpace = (workspaceId: string) => {
+    setSelected(null);
+    setDraftId(null);
+    setSecretPaths("");
+    transition({ type: "reset", dirty: false });
+    void loadList(workspaceId);
+  };
+  const manageSpaces = (workspace?: Workspace) => {
+    openSettings("spaces");
+    if (workspace) startRenameSpace(workspace);
+    requestAnimationFrame(() => {
+      const input = document.getElementById(
+        workspace ? `rename-space-${workspace.id}` : "new-space-name",
+      ) as HTMLInputElement | null;
+      input?.focus();
+      input?.select();
+    });
+  };
+  const contextItems: ContextMenuItem[] = [];
+  if (contextMenu?.kind === "space") {
+    const item = contextMenu.workspace;
+    contextItems.push(
+      {
+        label: "打开空间",
+        onSelect: () => confirmAction(() => switchSpace(item.id)),
+      },
+      { label: "重命名空间", onSelect: () => manageSpaces(item) },
+      {
+        label: "删除空间",
+        danger: true,
+        disabled: spaces.length <= 1,
+        onSelect: () => {
+          if (item.id === space) confirmAction(() => removeSpaceInDialog(item));
+          else removeSpaceInDialog(item);
+        },
+      },
+    );
+  } else if (contextMenu?.kind === "config") {
+    const item = contextMenu.config;
+    contextItems.push(
+      {
+        label: "打开配置",
+        onSelect: () => confirmAction(() => void read(item.configId)),
+      },
+      {
+        label: "重命名配置",
+        onSelect: () => {
+          if (selected?.configId === item.configId) focusConfigName();
+          else confirmAction(() => void read(item.configId, true));
+        },
+      },
+      { label: "删除配置", danger: true, onSelect: () => requestDeleteConfig(item) },
+    );
+  }
+  if (contextMenu?.kind === "space" || contextMenu?.kind === "spaces") {
+    contextItems.push(
+      { label: "新建空间", onSelect: () => manageSpaces() },
+      { label: "刷新空间列表", onSelect: () => void loadList(space) },
+    );
+  } else if (contextMenu) {
+    contextItems.push(
+      ...(["yaml", "json"] as const).map((nextFormat) => ({
+        label: `新建 ${nextFormat.toUpperCase()} 配置`,
+        disabled: !space,
+        onSelect: () => confirmAction(() => newConfig(nextFormat)),
+      })),
+      { label: "刷新配置列表", onSelect: () => void loadList(space) },
+    );
+  }
   return (
     <div className="workbench">
+      {contextMenu && (
+        <ContextMenu
+          {...contextMenu}
+          label={
+            contextMenu.kind === "space" || contextMenu.kind === "spaces"
+              ? "空间右键菜单"
+              : "配置右键菜单"
+          }
+          items={contextItems}
+          onClose={() => setContextMenu(null)}
+        />
+      )}
+      {!maximized &&
+        resizeDirections.map((direction) => (
+          <div
+            key={direction}
+            className={`window-resize-handle resize-${direction.toLowerCase()}`}
+            aria-hidden="true"
+            onMouseDown={(event) => resizeWindow(event, direction)}
+          />
+        ))}
       <button
         id="open-nav"
         className="open-nav"
@@ -1399,42 +1913,49 @@ function Workbench() {
         className={`navigation ${navOpen ? "open" : ""}`}
         aria-label="主导航"
       >
-        <h1>
-          <span className="brand-mark" aria-hidden="true">
-            <IconLeaf />
-          </span>
+        <h1 onMouseDown={(event) => dragTitlebar(event, toggleMaximizeWindow)}>
+          <img
+            className="brand-mark"
+            src="/conf.svg"
+            alt="CONF"
+            draggable={false}
+          />
           配置中心
         </h1>
         <p>空间</p>
-        {spacesLoading ? (
-          <p className="nav-status">正在读取空间…</p>
-        ) : !spaces.length ? (
-          <p className="nav-status">还没有空间，请在桌面设置中创建。</p>
-        ) : (
-          <div className="space-list" role="list">
-            {spaces.map((item) => (
+        <div
+          className="space-list"
+          role="list"
+          tabIndex={-1}
+          onContextMenu={(event) => showContextMenu(event, { kind: "spaces" })}
+        >
+          {spacesLoading ? (
+            <p className="nav-status">正在读取空间…</p>
+          ) : !spaces.length ? (
+            <p className="nav-status">还没有空间，请在桌面设置中创建。</p>
+          ) : (
+            spaces.map((item) => (
               <button
                 key={item.id}
                 role="listitem"
+                data-workspace-id={item.id}
+                aria-haspopup="menu"
                 aria-current={item.id === space ? "true" : undefined}
-                disabled={saving || readLoading}
-                onClick={() =>
-                  confirmAction(() => {
-                    setSelected(null);
-                    setDraftId(null);
-                    void loadList(item.id);
-                  })
+                disabled={saving || readLoading || deleting}
+                onClick={() => confirmAction(() => switchSpace(item.id))}
+                onContextMenu={(event) =>
+                  showContextMenu(event, { kind: "space", workspace: item })
                 }
               >
                 {item.name}
               </button>
-            ))}
-          </div>
-        )}
+            ))
+          )}
+        </div>
         <div className="nav-help" aria-label="帮助中心">
           <h3>帮助中心</h3>
           <p>本地优先 · 秘密不进历史。遇到问题先看桌面设置与 API 示例。</p>
-          <button type="button" onClick={openSettings}>
+          <button type="button" onClick={() => openSettings()}>
             前往桌面设置
           </button>
         </div>
@@ -1445,8 +1966,15 @@ function Workbench() {
       <aside
         className={`config-list ${listOpen ? "open" : ""}`}
         aria-label="配置列表"
+        tabIndex={-1}
+        onContextMenu={(event) => {
+          if (!(event.target as Element).closest("button, input"))
+            showContextMenu(event, { kind: "configs" });
+        }}
       >
-        <header>
+        <header
+          onMouseDown={(event) => dragTitlebar(event, toggleMaximizeWindow)}
+        >
           <h2>配置</h2>
           <span>
             {visible.length}/{configs.length} 项
@@ -1504,22 +2032,52 @@ function Workbench() {
             )}
           </div>
         </div>
+        <div
+          className="config-view-controls"
+          role="group"
+          aria-label="配置显示方式"
+        >
+          <button
+            type="button"
+            aria-label="列表视图 ListView"
+            aria-pressed={listView === "list"}
+            onClick={() => setListView("list")}
+          >
+            <IconView grid={false} /> ListView
+          </button>
+          <button
+            type="button"
+            aria-label="网格视图 GridView"
+            aria-pressed={listView === "grid"}
+            onClick={() => setListView("grid")}
+          >
+            <IconView grid /> GridView
+          </button>
+        </div>
         <button className="close-list" onClick={() => setListOpen(false)}>
           关闭配置列表
         </button>
         {listLoading ? (
           <p>正在读取配置…</p>
         ) : visible.length ? (
-          <ul>
+          <ul className={`config-items ${listView}-view`}>
             {visible.map((item) => (
               <li key={item.configId}>
                 <button
                   data-config-id={item.configId}
+                  aria-haspopup="menu"
+                  disabled={saving || readLoading || deleting}
                   aria-current={
                     selected?.configId === item.configId ? "true" : undefined
                   }
                   onClick={() => confirmAction(() => void read(item.configId))}
+                  onContextMenu={(event) =>
+                    showContextMenu(event, { kind: "config", config: item })
+                  }
                 >
+                  <span className="config-file-mark" aria-hidden="true">
+                    {item.format === "json" ? "{ }" : "≡"}
+                  </span>
                   <span className="name">{item.name}</span>
                   <span className="metadata">{item.format.toUpperCase()}</span>
                 </button>
@@ -1544,8 +2102,14 @@ function Workbench() {
         data-body-hash={selected?.bodyHash ?? ""}
         data-list-ready={!listLoading}
       >
-        <header className="topbar">
-          <div>
+        <header
+          className="topbar"
+          onMouseDown={(event) => dragTitlebar(event, toggleMaximizeWindow)}
+        >
+          <div
+            className="topbar-title"
+            title="拖动移动窗口，双击切换最大化"
+          >
             <p>
               {spaces.find((item) => item.id === space)?.name || "正在读取空间"}
               {draftId ? ` · ${format.toUpperCase()}` : ""}
@@ -1574,7 +2138,7 @@ function Workbench() {
             </button>
             <button
               id="desktop-settings"
-              onClick={openSettings}
+              onClick={() => openSettings()}
             >
               桌面设置
             </button>
@@ -1591,10 +2155,7 @@ function Workbench() {
                 id="delete-config"
                 className="ghost-danger"
                 disabled={saving || readLoading || deleting}
-                onClick={() => {
-                  setDeleteError("");
-                  deleteDialog.current?.showModal();
-                }}
+                onClick={() => requestDeleteConfig(selected)}
               >
                 删除配置
               </button>
@@ -1608,6 +2169,35 @@ function Workbench() {
             >
               {saving ? "正在保存…" : "保存配置"}
             </button>
+            <div className="window-controls" role="group" aria-label="窗口控制">
+              <button
+                type="button"
+                className="win-btn"
+                aria-label="最小化"
+                title="最小化"
+                onClick={minimizeWindow}
+              >
+                <IconMinus />
+              </button>
+              <button
+                type="button"
+                className="win-btn"
+                aria-label={maximized ? "还原" : "最大化"}
+                title={maximized ? "还原" : "最大化"}
+                onClick={toggleMaximizeWindow}
+              >
+                {maximized ? <IconRestore /> : <IconMaximize />}
+              </button>
+              <button
+                type="button"
+                className="win-btn close"
+                aria-label="关闭"
+                title="关闭"
+                onClick={closeWindow}
+              >
+                <IconClose />
+              </button>
+            </div>
           </div>
         </header>
         <button
@@ -1695,7 +2285,7 @@ function Workbench() {
               }}
             />
             <p className="keyboard-help">
-              Tab 移动焦点；Ctrl+M 切换编辑器 Tab 模式。失焦时会自动整理
+              Tab 使用两个空格缩进；Shift+Tab 减少缩进；Ctrl+M 切换 Tab 焦点模式。失焦时会自动整理
               JSON/YAML 缩进。
             </p>
             <Problems
@@ -1705,6 +2295,7 @@ function Workbench() {
               format={format}
             />
             <footer>
+              <img className="status-brand" src="/conf.svg" width="28" height="28" alt="CONF" />
               <span aria-live="polite">
                 {saving ? "正在保存…" : dirty ? "未保存更改" : "已保存"}
               </span>
@@ -1768,7 +2359,7 @@ function Workbench() {
       </dialog>
       <dialog
         ref={apiDialog}
-        className="dialog"
+        className="dialog api-dialog"
         aria-labelledby="api-title"
         onClick={(event) => {
           if (event.target === event.currentTarget) apiDialog.current?.close();
@@ -1790,7 +2381,10 @@ function Workbench() {
             <IconClose />
           </button>
         </div>
-        <div className="dialog-body">
+        <ApiExampleTabs
+          sections={apiExamples}
+          ready={!!restStatus?.enabled && !!restToken}
+        >
           <p>
             接口默认开启，仅绑定 127.0.0.1:6329。令牌不要放入
             URL、日志或配置正文；可在“桌面设置”中手动修改或随机生成。
@@ -1823,76 +2417,12 @@ function Workbench() {
                 重新启动接口
               </button>
             </div>
-          ) : !endpoint ? (
-            <div className="api-state">
-              <p>
-                选择并保存一个配置后，即可生成该配置的完整请求。健康检查可直接使用：
-              </p>
-              <h3>健康检查</h3>
-              <pre>{curlHealth}</pre>
-              {archiveExamples}
-            </div>
-          ) : (
-            <>
-              <p>
-                响应体即配置内容本身（JSON），YAML 会转换为 JSON；响应头
-                x-revision-id 为修订号，写入时作为 If-Match 使用。
-              </p>
-              <h3>健康检查</h3>
-              <pre>{curlHealth}</pre>
-              {archiveExamples}
-              <h3>curl（全量读取）</h3>
-              <pre>{curl}</pre>
-              <h3>PowerShell（全量读取）</h3>
-              <pre>{powershell}</pre>
-              <h3>HTTP（全量读取）</h3>
-              <pre>{httpFull}</pre>
-              {fieldExample && fieldExample.path && (
-                <>
-                  <h3>curl（JSONPath 字段读取）</h3>
-                  <pre>{`curl --request GET --url "${pathEndpoint}" --header "Authorization: Bearer ${restToken}"`}</pre>
-                  <h3>PowerShell（JSONPath 字段读取）</h3>
-                  <pre>{powershellField}</pre>
-                  <h3>HTTP（JSONPath 字段读取）</h3>
-                  <pre>{http}</pre>
-                  <h3>返回示例</h3>
-                  <pre>{JSON.stringify(fieldExample.value, null, 2)}</pre>
-                </>
-              )}
-              <h3>创建配置（POST）</h3>
-              <p>
-                请求体即配置原文，JSONPath
-                路径可逐步新增；新建配置不要包含秘密引用。
-              </p>
-              <pre>{curlCreate}</pre>
-              <h3>JSONPath 部分修改（PATCH）</h3>
-              <p>
-                body 使用 jsonPath + value 设置字段，或 jsonPath + op:remove
-                删除字段； patches 数组可一次提交多个修改。必须带 If-Match。
-              </p>
-              <pre>{curlPatch}</pre>
-              <h3>删除配置（DELETE）</h3>
-              <p>软删除：本地修订仍保留，之后可重新创建同名配置。</p>
-              <pre>{curlDelete}</pre>
-              <div className="api-test">
-                <button
-                  id="api-test"
-                  className="primary"
-                  disabled={apiTesting || !endpoint || !restToken}
-                  onClick={() => void testRest()}
-                >
-                  {apiTesting ? "正在测试…" : "测试读取"}
-                </button>
-                <p>测试按钮仅执行当前配置的 GET 读取。</p>
-                {apiTestResult && <pre aria-live="polite">{apiTestResult}</pre>}
-              </div>
-            </>
-          )}
-        </div>
+          ) : null}
+        </ApiExampleTabs>
       </dialog>
       <dialog
         ref={settingsDialog}
-        className="dialog"
+        className="dialog settings-dialog"
         aria-labelledby="settings-title"
         onClick={(event) => {
           if (event.target === event.currentTarget)
@@ -1900,12 +2430,15 @@ function Workbench() {
         }}
         onClose={() => {
           setSettingsError("");
+          setSpaceDialogError("");
+          setEditingSpaceId(null);
+          setEditingSpaceName("");
         }}
       >
         <div className="dialog-head">
           <div>
             <h2 id="settings-title">桌面设置</h2>
-            <p>托盘、开机启动与接口令牌</p>
+            <p>管理桌面偏好、配置同步与本机接口</p>
           </div>
           <button
             className="dialog-x"
@@ -1915,127 +2448,399 @@ function Workbench() {
             <IconClose />
           </button>
         </div>
-        <div className="dialog-body">
+        <div
+          className="settings-tabs"
+          role="tablist"
+          aria-label="设置分类"
+          aria-orientation="horizontal"
+        >
+          {settingsTabs.map((tab, index) => (
+            <button
+              key={tab.id}
+              id={`settings-tab-${tab.id}`}
+              type="button"
+              role="tab"
+              aria-selected={settingsTab === tab.id}
+              aria-controls={`settings-panel-${tab.id}`}
+              tabIndex={settingsTab === tab.id ? 0 : -1}
+              onClick={() => setSettingsTab(tab.id)}
+              onKeyDown={(event) => {
+                let next = index;
+                if (event.key === "ArrowRight")
+                  next = (index + 1) % settingsTabs.length;
+                else if (event.key === "ArrowLeft")
+                  next = (index + settingsTabs.length - 1) % settingsTabs.length;
+                else if (event.key === "Home") next = 0;
+                else if (event.key === "End") next = settingsTabs.length - 1;
+                else return;
+                event.preventDefault();
+                setSettingsTab(settingsTabs[next].id);
+                document
+                  .getElementById(`settings-tab-${settingsTabs[next].id}`)
+                  ?.focus();
+              }}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+        <div className="dialog-body settings-body">
           {settingsError && (
             <p className="error" role="alert">
               {settingsError}
             </p>
           )}
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={closeToTray}
-              onChange={(event) => setCloseToTray(event.target.checked)}
-            />{" "}
-            关闭窗口时最小化到托盘
-          </label>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={autostartEnabled}
-              onChange={(event) => setAutostartEnabled(event.target.checked)}
-            />{" "}
-            开机静默启动并常驻托盘
-          </label>
-          <hr />
-          <h3>本机 HTTP API 令牌</h3>
-          <p>
-            令牌保存在 {tokenPath || "~/.configcenter/token.yml"}
-            ，仅用于 127.0.0.1:6329；修改后立即生效，旧令牌随即失效。
-          </p>
-          {tokenError && (
-            <p className="error" role="alert">
-              {tokenError}
-            </p>
-          )}
-          <label htmlFor="access-token">
-            访问令牌
-            <input
-              id="access-token"
-              type="text"
-              value={tokenDraft}
-              maxLength={256}
-              spellCheck={false}
-              autoComplete="off"
-              placeholder="16–256 个可打印 ASCII 字符"
-              onChange={(event) => setTokenDraft(event.target.value)}
-            />
-          </label>
-          <div className="token-row">
-            <button
-              id="generate-token"
-              type="button"
-              disabled={tokenSaving}
-              onClick={() => void applyAccessToken(null)}
-            >
-              随机生成
-            </button>
-            <button
-              id="save-token"
-              type="button"
-              className="primary"
-              disabled={tokenSaving || !tokenDraft.trim()}
-              onClick={() => void applyAccessToken(tokenDraft.trim())}
-            >
-              保存令牌
-            </button>
-          </div>
-          {tokenNotice && (
-            <p className="token-notice" aria-live="polite">
-              {tokenNotice}
-            </p>
-          )}
-          <button
-            id="manage-spaces"
-            type="button"
-            disabled={saving || readLoading}
-            onClick={openSpaceDialog}
+          <section
+            id="settings-panel-general"
+            className="settings-panel"
+            role="tabpanel"
+            aria-labelledby="settings-tab-general"
+            tabIndex={0}
+            hidden={settingsTab !== "general"}
           >
-            空间管理
-          </button>
-          <hr />
-          <h3>导入与导出</h3>
-          <p>
-            导出包含全部空间的配置正文，不含秘密值；含秘密引用的字段会脱敏为占位符。导入先预检并显示冲突，确认后以单个事务写入。
-          </p>
-          <div className="token-row">
-            <button
-              id="export-configs"
-              type="button"
-              disabled={archiveBusy || settingsSaving}
-              onClick={() => void exportArchive()}
-            >
-              导出全部配置 (zip)
-            </button>
-            <button
-              id="import-configs"
-              type="button"
-              disabled={archiveBusy || settingsSaving}
-              onClick={() => void previewImport()}
-            >
-              导入配置 (zip)
-            </button>
-          </div>
-          {archiveNotice && (
-            <p className="token-notice" aria-live="polite">
-              {archiveNotice}
+            <h3>桌面行为</h3>
+            <p>设置关闭窗口与开机启动时的行为，修改后点击“保存常规设置”。</p>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={closeToTray}
+                onChange={(event) => setCloseToTray(event.target.checked)}
+              />{" "}
+              关闭窗口时最小化到托盘
+            </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={autostartEnabled}
+                onChange={(event) => setAutostartEnabled(event.target.checked)}
+              />{" "}
+              开机静默启动并常驻托盘
+            </label>
+          </section>
+          <section
+            id="settings-panel-sync"
+            className="settings-panel"
+            role="tabpanel"
+            aria-labelledby="settings-tab-sync"
+            tabIndex={0}
+            hidden={settingsTab !== "sync"}
+          >
+            <h3>配置与应用偏好同步</h3>
+            <p>
+              与 AI 配置管理器双向同步配置、空间、主题和关闭到托盘行为；开机启动仅保存在本机。秘密值不会参与同步。
             </p>
-          )}
-          {archiveError && (
-            <p className="error" role="alert">
-              {archiveError}
+            {preferenceSyncError && (
+              <p className="error" role="alert">
+                {preferenceSyncError}
+              </p>
+            )}
+            {preferenceSync ? (
+              <>
+                <p aria-live="polite">
+                  {preferenceSync.registered
+                    ? "已注册到 AI 配置管理器"
+                    : "尚未注册"}
+                  {preferenceSync.running ? " · 同步进行中" : ""}
+                  {preferenceSync.errorCode
+                    ? ` · ${syncMessage(preferenceSync.errorCode)}`
+                    : ""}
+                </p>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={preferenceSync.enabled}
+                    disabled={preferenceSyncBusy}
+                    onChange={(event) =>
+                      void updatePreferenceSync({
+                        action: "set_enabled",
+                        enabled: event.target.checked,
+                      })
+                    }
+                  />{" "}
+                  参与同步
+                </label>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={preferenceSync.autoSync}
+                    disabled={preferenceSyncBusy || !preferenceSync.enabled}
+                    onChange={(event) =>
+                      void updatePreferenceSync({
+                        action: "set_auto_sync",
+                        enabled: event.target.checked,
+                      })
+                    }
+                  />{" "}
+                  随管理器自动同步
+                </label>
+                <button
+                  type="button"
+                  disabled={
+                    preferenceSyncBusy ||
+                    preferenceSync.running ||
+                    !preferenceSync.enabled
+                  }
+                  onClick={() => void updatePreferenceSync({ action: "sync" })}
+                >
+                  立即同步
+                </button>
+                <p className="token-notice">
+                  上次成功：{preferenceSync.lastSyncedAt ?? "尚未同步"}
+                </p>
+              </>
+            ) : (
+              <p aria-live="polite">
+                {preferenceSyncBusy
+                  ? "正在读取同步状态…"
+                  : "AI 配置管理器未运行或同步尚未启动。"}
+              </p>
+            )}
+          </section>
+          <section
+            id="settings-panel-api"
+            className="settings-panel"
+            role="tabpanel"
+            aria-labelledby="settings-tab-api"
+            tabIndex={0}
+            hidden={settingsTab !== "api"}
+          >
+            <h3>本机 HTTP API 令牌</h3>
+            <p>
+              令牌保存在 {tokenPath || "~/.configcenter/token.yml"}
+              ，仅用于 127.0.0.1:6329；修改后立即生效，旧令牌随即失效。
             </p>
-          )}
+            {tokenError && (
+              <p className="error" role="alert">
+                {tokenError}
+              </p>
+            )}
+            <label htmlFor="access-token">
+              访问令牌
+              <input
+                id="access-token"
+                type="text"
+                value={tokenDraft}
+                maxLength={256}
+                spellCheck={false}
+                autoComplete="off"
+                placeholder="16–256 个可打印 ASCII 字符"
+                onChange={(event) => setTokenDraft(event.target.value)}
+              />
+            </label>
+            <div className="token-row">
+              <button
+                id="generate-token"
+                type="button"
+                disabled={tokenSaving}
+                onClick={() => void applyAccessToken(null)}
+              >
+                随机生成
+              </button>
+              <button
+                id="save-token"
+                type="button"
+                className="primary"
+                disabled={tokenSaving || !tokenDraft.trim()}
+                onClick={() => void applyAccessToken(tokenDraft.trim())}
+              >
+                保存令牌
+              </button>
+            </div>
+            {tokenNotice && (
+              <p className="token-notice" aria-live="polite">
+                {tokenNotice}
+              </p>
+            )}
+            <button type="button" onClick={() => void openApi()}>
+              查看 API 状态与请求示例
+            </button>
+          </section>
+          <section
+            id="settings-panel-spaces"
+            className="settings-panel"
+            role="tabpanel"
+            aria-labelledby="settings-tab-spaces"
+            tabIndex={0}
+            hidden={settingsTab !== "spaces"}
+          >
+            <h3>空间管理</h3>
+            <p>按空间组织配置。仅空空间可以删除，至少保留一个空间。</p>
+            {spaceDialogError && (
+              <p className="error" role="alert">
+                {spaceDialogError}
+              </p>
+            )}
+            <form
+              className="space-create-row"
+              onSubmit={(event) => {
+                event.preventDefault();
+                confirmAction(() => void createSpaceInDialog());
+              }}
+            >
+              <label className="visually-hidden" htmlFor="new-space-name">
+                空间名称
+              </label>
+              <input
+                id="new-space-name"
+                value={newSpaceName}
+                maxLength={128}
+                onChange={(event) => setNewSpaceName(event.target.value)}
+                placeholder="输入空间名称新建空间"
+              />
+              <button
+                id="create-space"
+                className="primary"
+                type="submit"
+                disabled={!newSpaceName.trim() || saving || readLoading}
+              >
+                新建
+              </button>
+            </form>
+            {spaces.length ? (
+              <div className="space-table-scroll">
+                <table className="space-table">
+                  <caption className="visually-hidden">空间列表</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">空间名称</th>
+                      <th scope="col">状态</th>
+                      <th scope="col">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {spaces.map((item) => (
+                      <tr key={item.id}>
+                        <td>
+                          {editingSpaceId === item.id ? (
+                            <form
+                              onSubmit={(event) => {
+                                event.preventDefault();
+                                void confirmRenameSpace();
+                              }}
+                            >
+                              <label
+                                className="visually-hidden"
+                                htmlFor={`rename-space-${item.id}`}
+                              >
+                                重命名空间
+                              </label>
+                              <input
+                                id={`rename-space-${item.id}`}
+                                value={editingSpaceName}
+                                maxLength={128}
+                                onChange={(event) =>
+                                  setEditingSpaceName(event.target.value)
+                                }
+                              />
+                            </form>
+                          ) : (
+                            <span className="name">{item.name}</span>
+                          )}
+                        </td>
+                        <td>{item.id === space ? "当前" : "—"}</td>
+                        <td>
+                          <div className="space-row-actions">
+                            {editingSpaceId === item.id ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={!editingSpaceName.trim()}
+                                  onClick={() => void confirmRenameSpace()}
+                                >
+                                  保存
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingSpaceId(null);
+                                    setEditingSpaceName("");
+                                  }}
+                                >
+                                  取消
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={saving || readLoading}
+                                  onClick={() => startRenameSpace(item)}
+                                >
+                                  修改
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={saving || readLoading}
+                                  onClick={() => removeSpaceInDialog(item)}
+                                >
+                                  删除
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p>还没有空间。</p>
+            )}
+          </section>
+          <section
+            id="settings-panel-import-export"
+            className="settings-panel"
+            role="tabpanel"
+            aria-labelledby="settings-tab-import-export"
+            tabIndex={0}
+            hidden={settingsTab !== "import-export"}
+          >
+            <h3>导入与导出</h3>
+            <p>
+              导出包含全部空间的配置正文，不含秘密值；含秘密引用的字段会脱敏为占位符。导入先预检并显示冲突，确认后以单个事务写入。
+            </p>
+            <div className="token-row">
+              <button
+                id="export-configs"
+                type="button"
+                disabled={archiveBusy || settingsSaving}
+                onClick={() => void exportArchive()}
+              >
+                导出全部配置 (zip)
+              </button>
+              <button
+                id="import-configs"
+                type="button"
+                disabled={archiveBusy || settingsSaving}
+                onClick={() => void previewImport()}
+              >
+                导入配置 (zip)
+              </button>
+            </div>
+            {archiveNotice && (
+              <p className="token-notice" aria-live="polite">
+                {archiveNotice}
+              </p>
+            )}
+            {archiveError && (
+              <p className="error" role="alert">
+                {archiveError}
+              </p>
+            )}
+          </section>
         </div>
         <div className="dialog-actions">
           <button onClick={() => settingsDialog.current?.close()}>关闭</button>
-          <button
-            className="primary"
-            disabled={settingsSaving}
-            onClick={() => void saveDesktop()}
-          >
-            保存
-          </button>
+          {settingsTab === "general" && (
+            <button
+              className="primary"
+              disabled={settingsSaving}
+              onClick={() => void saveDesktop()}
+            >
+              {settingsSaving ? "正在保存…" : "保存常规设置"}
+            </button>
+          )}
         </div>
       </dialog>
       <dialog
@@ -2134,169 +2939,14 @@ function Workbench() {
         </div>
       </dialog>
       <dialog
-        ref={spaceDialog}
-        className="dialog"
-        aria-labelledby="spaces-title"
-        onClick={(event) => {
-          if (event.target === event.currentTarget)
-            spaceDialog.current?.close();
-        }}
-        onClose={() => {
-          setSpaceDialogError("");
-          setEditingSpaceId(null);
-          setEditingSpaceName("");
-        }}
-      >
-        <div className="dialog-head">
-          <div>
-            <h2 id="spaces-title">空间管理</h2>
-            <p>仅空空间可以删除</p>
-          </div>
-          <button
-            className="dialog-x"
-            aria-label="关闭"
-            onClick={() => spaceDialog.current?.close()}
-          >
-            <IconClose />
-          </button>
-        </div>
-        <div className="dialog-body">
-          {spaceDialogError && (
-            <p className="error" role="alert">
-              {spaceDialogError}
-            </p>
-          )}
-          <form
-            className="space-create-row"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void createSpaceInDialog();
-            }}
-          >
-            <label className="visually-hidden" htmlFor="new-space-name">
-              空间名称
-            </label>
-            <input
-              id="new-space-name"
-              value={newSpaceName}
-              maxLength={128}
-              onChange={(event) => setNewSpaceName(event.target.value)}
-              placeholder="输入空间名称新建空间"
-            />
-            <button
-              id="create-space"
-              className="primary"
-              type="submit"
-              disabled={!newSpaceName.trim() || saving || readLoading}
-            >
-              新建
-            </button>
-          </form>
-          {spaces.length ? (
-            <table className="space-table">
-              <caption className="visually-hidden">空间列表</caption>
-              <thead>
-                <tr>
-                  <th scope="col">空间名称</th>
-                  <th scope="col">状态</th>
-                  <th scope="col">操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {spaces.map((item) => (
-                  <tr key={item.id}>
-                    {editingSpaceId === item.id ? (
-                      <>
-                        <td>
-                          <form
-                            className="space-create-row"
-                            onSubmit={(event) => {
-                              event.preventDefault();
-                              void confirmRenameSpace();
-                            }}
-                          >
-                            <label
-                              className="visually-hidden"
-                              htmlFor={`rename-space-${item.id}`}
-                            >
-                              重命名空间
-                            </label>
-                            <input
-                              id={`rename-space-${item.id}`}
-                              value={editingSpaceName}
-                              maxLength={128}
-                              onChange={(event) =>
-                                setEditingSpaceName(event.target.value)
-                              }
-                            />
-                          </form>
-                        </td>
-                        <td>{item.id === space ? "当前" : "—"}</td>
-                        <td>
-                          <div className="space-row-actions">
-                            <button
-                              type="button"
-                              disabled={!editingSpaceName.trim()}
-                              onClick={() => void confirmRenameSpace()}
-                            >
-                              保存
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingSpaceId(null);
-                                setEditingSpaceName("");
-                              }}
-                            >
-                              取消
-                            </button>
-                          </div>
-                        </td>
-                      </>
-                    ) : (
-                      <>
-                        <td>
-                          <span className="name">{item.name}</span>
-                        </td>
-                        <td>{item.id === space ? "当前" : "—"}</td>
-                        <td>
-                          <div className="space-row-actions">
-                            <button
-                              type="button"
-                              disabled={saving || readLoading}
-                              onClick={() => startRenameSpace(item)}
-                            >
-                              修改
-                            </button>
-                            <button
-                              type="button"
-                              disabled={saving || readLoading}
-                              onClick={() => void removeSpaceInDialog(item)}
-                            >
-                              删除
-                            </button>
-                          </div>
-                        </td>
-                      </>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          ) : (
-            <p>还没有空间。</p>
-          )}
-        </div>
-        <div className="dialog-actions">
-          <button onClick={() => spaceDialog.current?.close()}>关闭</button>
-        </div>
-      </dialog>
-      <dialog
         ref={spaceDeleteDialog}
         className="dialog"
         aria-labelledby="space-delete-title"
+        onCancel={(event) => {
+          if (deleting) event.preventDefault();
+        }}
         onClick={(event) => {
-          if (event.target === event.currentTarget)
+          if (!deleting && event.target === event.currentTarget)
             spaceDeleteDialog.current?.close();
         }}
         onClose={() => setPendingSpaceDelete(null)}
@@ -2308,6 +2958,7 @@ function Workbench() {
           <button
             className="dialog-x"
             aria-label="关闭"
+            disabled={deleting}
             onClick={() => spaceDeleteDialog.current?.close()}
           >
             <IconClose />
@@ -2318,6 +2969,7 @@ function Workbench() {
             仅可删除空空间，且无法恢复。确定删除空间“
             {pendingSpaceDelete?.name}”吗？
           </p>
+          {spaceDialogError && <p className="error" role="alert">{spaceDialogError}</p>}
         </div>
         <div className="dialog-actions">
           <button
@@ -2339,11 +2991,17 @@ function Workbench() {
         ref={deleteDialog}
         className="dialog"
         aria-labelledby="delete-config-title"
+        onCancel={(event) => {
+          if (deleting) event.preventDefault();
+        }}
         onClick={(event) => {
-          if (event.target === event.currentTarget)
+          if (!deleting && event.target === event.currentTarget)
             deleteDialog.current?.close();
         }}
-        onClose={() => setDeleteError("")}
+        onClose={() => {
+          setDeleteError("");
+          setPendingConfigDelete(null);
+        }}
       >
         <div className="dialog-head">
           <div>
@@ -2352,6 +3010,7 @@ function Workbench() {
           <button
             className="dialog-x"
             aria-label="关闭"
+            disabled={deleting}
             onClick={() => deleteDialog.current?.close()}
           >
             <IconClose />
@@ -2359,9 +3018,12 @@ function Workbench() {
         </div>
         <div className="dialog-body">
           <p>
-            将从配置列表移除“{selected?.name}
+            将从配置列表移除“{pendingConfigDelete?.name}
             ”。本地修订记录仍保留，之后可以重新创建同名配置。
           </p>
+          {dirty && selected?.configId === pendingConfigDelete?.configId && (
+            <p>当前配置的未保存更改也将丢弃。</p>
+          )}
           {deleteError && (
             <p className="error" role="alert">
               {deleteError}

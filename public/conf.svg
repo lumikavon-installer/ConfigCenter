@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>CONF · 配置中心</title>
+  <rect width="128" height="128" rx="24" fill="#285dbc"/>
+  <g fill="#ffffff">
+    <path d="M33 40H11V88H33V80H19V48H33Z"/>
+    <path fill-rule="evenodd" d="M39 40H61V88H39ZM47 48V80H53V48Z"/>
+    <path d="M67 88V40H75L83 68V40H91V88H83L75 60V88Z"/>
+    <path d="M97 88V40H119V48H105V60H117V68H105V88Z"/>
+  </g>
+</svg>

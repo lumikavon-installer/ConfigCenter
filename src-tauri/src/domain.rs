@@ -95,12 +95,39 @@ pub struct ReadConfigResult {
 pub struct DesktopSettingsView {
     pub close_to_tray: bool,
     pub autostart_enabled: bool,
+    pub theme: String,
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DesktopSettingsInput {
     pub close_to_tray: bool,
     pub autostart_enabled: bool,
+    pub theme: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreferenceSyncView {
+    pub registered: bool,
+    pub enabled: bool,
+    pub auto_sync: bool,
+    pub manager_auto_sync: bool,
+    pub last_synced_at: Option<String>,
+    pub error_code: Option<String>,
+    pub running: bool,
+}
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreferenceSyncAction {
+    Status,
+    Sync,
+    SetEnabled,
+    SetAutoSync,
+}
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PreferenceSyncRequest {
+    pub action: PreferenceSyncAction,
+    pub enabled: Option<bool>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -284,6 +311,22 @@ impl SafeError {
             "ARCHIVE_CHANGED" => "所选文件在预检后发生变化，请重新选择并预检。",
             "ARCHIVE_STALE" => "本次导入预检已过期或已提交，请重新预检。",
             "EXPORT_FAILED" => "导出失败，无法写入目标文件。请检查目标路径与磁盘空间后重试。",
+            "SYNC_CONFIG" => "应用偏好同步暂不可用。请检查本机同步目录后重启应用。",
+            "SYNC_UNAVAILABLE" => "应用偏好同步尚未启动。",
+            "SYNC_BUSY" => "同步正在运行或另一个实例已占用偏好同步。",
+            "SYNC_LOCAL_CHANGED" => "本地内容已变化，本次同步未完成。当前内容已保留，请检查并合并后重试。",
+            "SYNC_SETTINGS" => "同步的偏好格式不受支持，本次配置未应用。",
+            "SYNC_STORAGE" => "无法写入本地偏好，本次远端配置未应用。",
+            "SYNC_ITEM_MISSING" => "此应用尚未在管理器中注册。",
+            "SYNC_DISABLED" => "请先在本机启用此应用的同步。",
+            "SYNC_FILE_TOO_LARGE" => "偏好数据超出同步大小限制。",
+            "SYNC_APPLICATION_OFFLINE" => "应用未运行或同步接口无法连接。",
+            "SYNC_CALLBACK" => "同步接口返回了无效响应。",
+            "SYNC_FAILED" => "同步未完成。请检查管理器状态后重试。",
+            "AGENT_UNAVAILABLE" => "AI 配置管理器未运行。",
+            "AGENT_PROTOCOL" => "管理器返回了无法识别的响应。",
+            "UNAUTHORIZED" => "管理器拒绝了同步令牌。",
+            "VALIDATION_FAILED" => "输入无效，请检查后重试。",
             _ => "配置未保存。草稿仍保留，请检查提示后重试。",
         };
         Self {
@@ -557,6 +600,9 @@ fn preflight_yaml_nesting(body: &str) -> Result<(), SafeError> {
     Ok(())
 }
 pub fn validate_yaml(body: &str) -> Result<(), SafeError> {
+    validate_yaml_document(body, 50_000)
+}
+pub(crate) fn validate_yaml_document(body: &str, max_nodes: usize) -> Result<(), SafeError> {
     if body.len() > 1_048_576 {
         return Err(SafeError::new("YAML_LIMIT"));
     }
@@ -568,6 +614,7 @@ pub fn validate_yaml(body: &str) -> Result<(), SafeError> {
         nodes: usize,
         depth: usize,
         rejected: bool,
+        max_nodes: usize,
     }
     impl yaml_rust2::parser::EventReceiver for BoundedYaml {
         fn on_event(&mut self, event: yaml_rust2::parser::Event) {
@@ -587,7 +634,7 @@ pub fn validate_yaml(body: &str) -> Result<(), SafeError> {
                 Event::SequenceEnd | Event::MappingEnd => self.depth = self.depth.saturating_sub(1),
                 _ => {}
             }
-            self.rejected |= self.nodes > 50_000;
+            self.rejected |= self.nodes > self.max_nodes;
         }
     }
     let mut parser = yaml_rust2::parser::Parser::new_from_str(body);
@@ -596,6 +643,7 @@ pub fn validate_yaml(body: &str) -> Result<(), SafeError> {
         nodes: 0,
         depth: 0,
         rejected: false,
+        max_nodes,
     };
     parser
         .load(&mut bounded, true)

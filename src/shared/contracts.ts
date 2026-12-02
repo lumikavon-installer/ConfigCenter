@@ -11,8 +11,12 @@ export interface Diagnostic { code: string; message: string; line?: number; colu
 export interface SafeError { code: string; message: string; diagnostic?: Diagnostic }
 export interface SaveOutcomeView { status:'committed'|'pending'|'rejected'|'unknown'; correlationId:string; revisionId:string|null; parentRevisionId:string|null; bodyHash:string|null }
 export interface ReadConfigResult { config:ConfigView|null; outcome:SaveOutcomeView|null }
-export interface DesktopSettings { closeToTray:boolean; autostartEnabled:boolean }
-export interface DesktopSettingsInput { closeToTray:boolean; autostartEnabled:boolean }
+export type ThemePreference = 'system' | 'light' | 'dark';
+export interface DesktopSettings { closeToTray:boolean; autostartEnabled:boolean; theme:ThemePreference }
+export interface DesktopSettingsInput { closeToTray:boolean; autostartEnabled:boolean; theme:ThemePreference }
+export type PreferenceSyncAction = 'status' | 'sync' | 'set_enabled' | 'set_auto_sync';
+export interface PreferenceSyncRequest { action:PreferenceSyncAction; enabled?:boolean }
+export interface PreferenceSyncView { registered:boolean; enabled:boolean; autoSync:boolean; managerAutoSync:boolean; lastSyncedAt:string|null; errorCode:string|null; running:boolean }
 export interface RestInterfaceStatus { enabled:boolean; baseUrl:string|null; accessToken?:string }
 export interface AccessTokenView { token:string; path:string }
 export interface LocalHttpTestResult { status:number; body:string }

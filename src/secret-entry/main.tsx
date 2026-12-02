@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
+import { blockNativeContextMenu } from "../shared/desktop";
 import "./style.css";
 type Claim = { handle: string; name: string; fields: string[] };
 function SecretEntry() {
+  useEffect(blockNativeContextMenu, []);
   const [claim, setClaim] = useState<Claim | null>(null),
     [pending, setPending] = useState(false),
     [error, setError] = useState("");
@@ -93,7 +95,15 @@ function SecretEntry() {
   return (
     <main aria-busy={pending}>
       <header>
-        <h1>{claim ? `为 ${claim.name} 录入秘密` : "录入秘密"}</h1>
+        <h1>
+          <img
+            className="brand-mark"
+            src="/conf.svg"
+            alt="CONF"
+            draggable={false}
+          />
+          {claim ? `为 ${claim.name} 录入秘密` : "录入秘密"}
+        </h1>
         <p>秘密值不会显示在普通编辑器或历史中。确认后将与配置一起保存。</p>
       </header>
       <form

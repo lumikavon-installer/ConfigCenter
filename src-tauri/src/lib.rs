@@ -10,6 +10,10 @@ pub mod rest;
 pub mod secrets;
 pub mod sqlite;
 pub mod vault;
+pub mod local_api;
+mod preference_sync;
+mod config_sync;
+mod window_state;
 use application::ConfigService;
 use domain::*;
 use std::sync::{
@@ -29,6 +33,17 @@ use zeroize::Zeroize;
 struct DesktopContextMenu(tauri::menu::Menu<tauri::Wry>);
 #[allow(dead_code)] // The managed value owns the native icon for the process lifetime.
 struct DesktopTray(tauri::tray::TrayIcon<tauri::Wry>);
+
+fn disable_browser_menu(window: &WebviewWindow) {
+    #[cfg(windows)]
+    let _ = window.with_webview(|webview| unsafe {
+        if let Ok(core) = webview.controller().CoreWebView2() {
+            if let Ok(settings) = core.Settings() { let _ = settings.SetAreDefaultContextMenusEnabled(false); }
+        }
+    });
+    #[cfg(not(windows))]
+    let _ = window;
+}
 
 #[tauri::command]
 async fn open_devtools(webview: Webview, state: State<'_, CoreState>) -> Result<(), SafeError> {
@@ -77,6 +92,7 @@ fn settings_view(
     DesktopSettingsView {
         close_to_tray: stored.close_to_tray,
         autostart_enabled,
+        theme: stored.theme.clone(),
     }
 }
 #[cfg(not(feature = "native-test"))]
@@ -119,11 +135,28 @@ fn autostart_sync_action(
         _ => AutostartSyncAction::None,
     }
 }
-#[cfg(all(windows, not(feature = "native-test")))]
+#[cfg(windows)]
 fn current_autostart_command() -> Option<String> {
     std::env::current_exe()
         .ok()
-        .map(|path| format!("{} --silent", path.display()))
+        .map(|path| format!("\"{}\" --silent", path.display()))
+}
+fn enable_autostart(app: &tauri::AppHandle) -> Result<(), SafeError> {
+    app.autolaunch().enable().map_err(|_| SafeError::new("AUTOSTART_ERROR"))?;
+    #[cfg(windows)] {
+        // auto-launch writes the executable without quotes. Program Files paths
+        // need an explicit quoted command for reliable Windows startup.
+        use windows::{core::PCWSTR, Win32::{Foundation::ERROR_SUCCESS, System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW}}};
+        let command = current_autostart_command().ok_or_else(|| SafeError::new("AUTOSTART_ERROR"))?;
+        let command: Vec<u16> = command.encode_utf16().chain(Some(0)).collect();
+        let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Run\0".encode_utf16().collect();
+        let name: Vec<u16> = "配置中心\0".encode_utf16().collect();
+        if unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, PCWSTR(subkey.as_ptr()), PCWSTR(name.as_ptr()),
+            REG_SZ.0, Some(command.as_ptr().cast()), (command.len() * 2) as u32) } != ERROR_SUCCESS {
+            return Err(SafeError::new("AUTOSTART_ERROR"));
+        }
+    }
+    Ok(())
 }
 #[cfg(windows)]
 fn registered_autostart_command(name: &str) -> Option<String> {
@@ -167,7 +200,7 @@ fn sync_autostart_registration(app: &tauri::AppHandle, enabled: bool) {
     #[cfg(windows)]
     let action = autostart_sync_action(
         enabled,
-        registered_autostart_command(&app.package_info().name).as_deref(),
+        registered_autostart_command("配置中心").as_deref(),
         os_enabled,
         current_autostart_command().as_deref(),
     );
@@ -179,7 +212,7 @@ fn sync_autostart_registration(app: &tauri::AppHandle, enabled: bool) {
     };
     match action {
         AutostartSyncAction::Enable => {
-            let _ = manager.enable();
+            let _ = enable_autostart(app);
         }
         AutostartSyncAction::Disable => {
             let _ = manager.disable();
@@ -214,6 +247,9 @@ async fn update_desktop_settings(
     input: DesktopSettingsInput,
 ) -> Result<DesktopSettingsView, SafeError> {
     authorize(&webview, &state)?;
+    if !matches!(input.theme.as_str(), "system" | "light" | "dark") {
+        return Err(SafeError::new("VALIDATION_FAILED"));
+    }
     let manager = app.autolaunch();
     let was_enabled = manager
         .is_enabled()
@@ -221,35 +257,96 @@ async fn update_desktop_settings(
     if input.autostart_enabled {
         // Rewrite on every explicit enable so the entry tracks the executable that is
         // running now, and so this user action clears any OS-level disable.
-        manager
-            .enable()
-            .map_err(|_| SafeError::new("AUTOSTART_ERROR"))?;
-    } else if was_enabled || registered_autostart_command(&app.package_info().name).is_some() {
+        enable_autostart(&app)?;
+    } else if was_enabled || registered_autostart_command("配置中心").is_some() {
         manager
             .disable()
             .map_err(|_| SafeError::new("AUTOSTART_ERROR"))?;
     }
     if let Err(error) = state
         .service
-        .update_desktop_settings(input.close_to_tray, input.autostart_enabled)
+        .update_desktop_settings(input.close_to_tray, input.autostart_enabled, &input.theme)
         .await
     {
         let _ = if was_enabled {
-            manager.enable()
+            enable_autostart(&app)
         } else {
-            manager.disable()
+            manager.disable().map_err(|_| SafeError::new("AUTOSTART_ERROR"))
         };
         return Err(error);
+    }
+    // The adapter's read/write helpers synchronously join the async runtime, so
+    // notify from a blocking task rather than a Tokio worker thread.
+    if let Ok(handle) = state.preference_sync.handle() {
+        tauri::async_runtime::spawn_blocking(move || {
+            let _ = handle.local_changed();
+        });
     }
     let updated = crate::sqlite::StoredDesktopSettings {
         close_to_tray: input.close_to_tray,
         autostart_enabled: input.autostart_enabled,
+        theme: input.theme,
     };
     Ok(settings_view(&updated, input.autostart_enabled))
+}
+fn preference_sync_view(value: &serde_json::Value) -> PreferenceSyncView {
+    PreferenceSyncView {
+        registered: value["registered"].as_bool().unwrap_or(false),
+        enabled: value["enabled"].as_bool().unwrap_or(false),
+        auto_sync: value["auto_sync"].as_bool().unwrap_or(false),
+        manager_auto_sync: value["manager_auto_sync"].as_bool().unwrap_or(false),
+        last_synced_at: value["last_synced_at"].as_str().map(str::to_owned),
+        error_code: value["error_code"].as_str().map(str::to_owned),
+        running: value["running"].as_bool().unwrap_or(false),
+    }
+}
+#[tauri::command]
+async fn sync_preferences(
+    webview: Webview,
+    state: State<'_, CoreState>,
+    request: PreferenceSyncRequest,
+) -> Result<PreferenceSyncView, SafeError> {
+    authorize(&webview, &state)?;
+    let handles = state.preference_sync.handles()?;
+    if matches!(
+        request.action,
+        PreferenceSyncAction::SetEnabled | PreferenceSyncAction::SetAutoSync
+    ) && request.enabled.is_none()
+    {
+        return Err(SafeError::new("VALIDATION_FAILED"));
+    }
+    let enabled = request.enabled.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        let primary = &handles[0];
+        match request.action {
+            PreferenceSyncAction::Status => {},
+            PreferenceSyncAction::Sync => { primary.sync_now().map_err(|code| SafeError::new(&code))?; },
+            PreferenceSyncAction::SetEnabled => {
+                for handle in &handles { handle.set_enabled(enabled).map_err(|code| SafeError::new(&code))?; }
+            },
+            PreferenceSyncAction::SetAutoSync => { primary.set_auto_sync(enabled).map_err(|code| SafeError::new(&code))?; },
+        }
+        let mut views = handles.iter().map(|handle| handle.status().map(|value| preference_sync_view(&value))
+            .map_err(|code| SafeError::new(&code)));
+        let mut combined = views.next().unwrap()?;
+        for view in views {
+            let view = view?;
+            combined.registered &= view.registered;
+            combined.enabled &= view.enabled;
+            combined.auto_sync &= view.auto_sync;
+            combined.running |= view.running;
+            if combined.error_code.is_none() { combined.error_code = view.error_code; }
+        }
+        Ok(combined)
+    })
+    .await
+    .map_err(|_| SafeError::new("CLOSED"))?
 }
 
 pub struct CoreState {
     pub service: ConfigService,
+    local_api: Mutex<Option<local_api::Runtime>>,
+    preference_sync: preference_sync::Runtime,
     owned: Mutex<Option<WebviewWindow>>,
     exiting: AtomicBool,
     secrets: Arc<secrets::SecretRequestService>,
@@ -424,6 +521,7 @@ async fn begin_secret_save(
             return Err(SafeError::new("ACCESS_DENIED"));
         }
     };
+    disable_browser_menu(&window);
     let owner = match webview_window_handle(&window) {
         Ok(owner) => owner,
         Err(_) => {
@@ -521,7 +619,9 @@ async fn cancel_secret_save(
 }
 fn local_origin(url: &tauri::Url) -> bool {
     let bundled =
-        url.scheme() == "http" && url.host_str() == Some("tauri.localhost") && url.port().is_none();
+        ((url.scheme() == "http" && url.host_str() == Some("tauri.localhost"))
+            || (cfg!(not(windows)) && url.scheme() == "tauri" && url.host_str() == Some("localhost")))
+            && url.port().is_none();
     #[cfg(debug_assertions)]
     let dev =
         url.scheme() == "http" && url.host_str() == Some("127.0.0.1") && url.port() == Some(1420);
@@ -597,6 +697,10 @@ async fn list_workspaces(
             .lock()
             .map_err(|_| SafeError::new("ACCESS_DENIED"))?
             .take();
+        #[cfg(not(feature = "native-test"))]
+        if let Ok(mut runtime) = state.local_api.lock() {
+            if runtime.is_none() { *runtime = local_api::Runtime::start(state.service.clone()).ok(); }
+        }
     }
     authorize(&webview, &state)?;
     state.service.list_workspaces().await
@@ -812,7 +916,10 @@ async fn confirm_exit(
         return Err(SafeError::new("ACCESS_DENIED"));
     }
     state.rest.stop().await;
+    let runtime = state.local_api.lock().ok().and_then(|mut runtime| runtime.take());
+    drop(runtime);
     state.service.close().await;
+    if let Some(window_state) = app.try_state::<window_state::WindowState>() { window_state.flush(); }
     state.exiting.store(true, Ordering::SeqCst);
     app.exit(0);
     Ok(())
@@ -964,6 +1071,44 @@ async fn commit_import(
 
 #[cfg(feature = "native-test")]
 #[tauri::command]
+async fn native_desktop_probe(
+    webview: Webview, state: State<'_, CoreState>, app: tauri::AppHandle, action: String,
+) -> Result<serde_json::Value, SafeError> {
+    authorize(&webview, &state)?;
+    let window = app.get_webview_window("main").ok_or_else(|| SafeError::new("CLOSED"))?;
+    match action.as_str() {
+        "arrange" => {
+            window.unmaximize().map_err(|_| SafeError::unsupported())?;
+            window.set_size(tauri::PhysicalSize::new(1120, 780)).map_err(|_| SafeError::unsupported())?;
+            window.set_position(tauri::PhysicalPosition::new(80, 90)).map_err(|_| SafeError::unsupported())?;
+        },
+        "restore" => { show_main(&app); let _ = window.unmaximize(); },
+        "duplicate" => {
+            return tauri::async_runtime::spawn_blocking(|| {
+                let mut child = std::process::Command::new(std::env::current_exe().map_err(|_| SafeError::unsupported())?)
+                    .arg("--silent").spawn().map_err(|_| SafeError::unsupported())?;
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                loop {
+                    if let Some(status) = child.try_wait().map_err(|_| SafeError::unsupported())? {
+                        return Ok(serde_json::json!({"secondExited":status.success(),"primaryPid":std::process::id(),"secondPid":child.id()}));
+                    }
+                    if std::time::Instant::now() >= deadline { let _ = child.kill(); let _ = child.wait(); return Err(SafeError::unsupported()); }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }).await.map_err(|_| SafeError::unsupported())?;
+        },
+        "state" => {},
+        _ => return Err(SafeError::unsupported()),
+    }
+    let size = window.inner_size().map_err(|_| SafeError::unsupported())?;
+    let position = window.outer_position().map_err(|_| SafeError::unsupported())?;
+    Ok(serde_json::json!({"width":size.width,"height":size.height,"x":position.x,"y":position.y,
+        "maximized":window.is_maximized().unwrap_or(false),"minimized":window.is_minimized().unwrap_or(false),
+        "visible":window.is_visible().unwrap_or(false),"decorated":window.is_decorated().unwrap_or(true)}))
+}
+
+#[cfg(feature = "native-test")]
+#[tauri::command]
 async fn native_test_report(
     webview: Webview,
     state: State<'_, CoreState>,
@@ -1023,7 +1168,7 @@ async fn native_test_report(
             && if secret_scenario && !secret_failure {
                 view.body.contains("$configcenter.secretRef")
             } else {
-                view.body == "{}"
+                view.body.trim() == "{}"
             };
         output = serde_json::json!({"pid":std::process::id(),"scenario":scenario,"passed":passed,"uiSaveActions":report["uiSaveActions"],"configId":view.config_id,"revisionId":view.revision_id,"bodyHash":view.body_hash,"datasetId":view.dataset_id,"connection":evidence,"uiAssertions":report["assertions"]});
         output["nativeWriteCallers"] = serde_json::json!(
@@ -1124,8 +1269,11 @@ async fn native_test_report(
     if scenario == "isolation-exit" && output["passed"] == true {
         return Ok(());
     }
+    let runtime = state.local_api.lock().ok().and_then(|mut runtime| runtime.take());
+    drop(runtime);
     state.service.close().await;
     state.exiting.store(true, Ordering::SeqCst);
+    if let Some(window_state) = app.try_state::<window_state::WindowState>() { window_state.flush(); }
     app.exit(if output["passed"] == true { 0 } else { 1 });
     Ok(())
 }
@@ -1264,7 +1412,7 @@ async fn native_isolation_report(
             .as_ref()
             .ok_or_else(|| SafeError::new("ACCESS_DENIED"))?;
         if peer.label() != label
-            || webview_window_handle(peer)? != window_handle(webview.window())?
+            || webview_window_handle(peer)? != window_handle(&webview.window())?
         {
             return Err(SafeError::new("ACCESS_DENIED"));
         }
@@ -1315,17 +1463,18 @@ async fn native_isolation_report(
 pub fn run() {
     let silent = std::env::args().skip(1).any(|arg| arg == "--silent");
     let builder = tauri::Builder::default()
-        .plugin(
-            tauri_plugin_autostart::Builder::new()
-                .args(["--silent"])
-                .build(),
-        )
-        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             if !args.iter().any(|arg| arg == "--silent") {
                 show_main(app);
             }
-        }));
+        }))
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .app_name("配置中心")
+                .args(["--silent"])
+                .build(),
+        )
+        .plugin(tauri_plugin_dialog::init());
     #[cfg(feature = "native-test")]
     let builder = builder.invoke_handler(tauri::generate_handler![
         list_workspaces,
@@ -1352,6 +1501,8 @@ pub fn run() {
         cancel_secret_save,
         get_desktop_settings,
         update_desktop_settings,
+        sync_preferences,
+        native_desktop_probe,
         native_test_report,
         native_isolation_report,
         native_isolation_status,
@@ -1387,12 +1538,22 @@ pub fn run() {
         cancel_secret_save,
         get_desktop_settings,
         update_desktop_settings,
+        sync_preferences,
         get_access_token,
         update_access_token,
         export_configs,
         preview_import,
         commit_import
     ]);
+    #[allow(unused_mut)]
+    let mut context = tauri::generate_context!();
+    #[cfg(feature = "native-test")]
+    {
+        // Native fixtures must not activate or share the installed application's
+        // single-instance mutex, WebView profile, settings or token files.
+        let dataset = std::env::var("CONFIGCENTER_NATIVE_DATASET").expect("native-test requires an isolated dataset");
+        context.config_mut().identifier = format!("xyz.131494.configcenter.native-{}", &content_hash(&dataset)[..16]);
+    }
     let app=builder.setup(move |app|{
         // The first registered plugin has already acquired process ownership.
         let path=app.path().app_local_data_dir()?.join("development-v1").join("store.sqlite");
@@ -1421,8 +1582,22 @@ pub fn run() {
         let vault:Arc<dyn vault::VaultPort>=if std::env::var("CONFIGCENTER_NATIVE_SCENARIO").as_deref()==Ok("startup-recovery"){Arc::new(StartupFaultVault{inner:vault,fail:AtomicBool::new(true)})}else{vault};
         let secrets=Arc::new(secrets::SecretRequestService::new(service.clone(),vault));
         let startup_error=tauri::async_runtime::block_on(secrets.authenticate_stored()).err();
-        app.manage(CoreState{service,owned:Mutex::new(None),exiting:AtomicBool::new(false),
-            secrets,trusted:Mutex::new(None),secret_open:AtomicBool::new(false),exit_pending:AtomicBool::new(false),startup_error:Mutex::new(startup_error),rest:rest::RestInterface::new(),import_preview:Mutex::new(None),
+        #[cfg(not(feature="native-test"))]
+        let preference_sync=if startup_error.is_none() { preference_sync::Runtime::start(app.handle(),&service) } else { preference_sync::Runtime::disabled() };
+        #[cfg(feature="native-test")]
+        let preference_sync=preference_sync::Runtime::disabled();
+        #[cfg(not(feature="native-test"))]
+        let local_api = if startup_error.is_none() { local_api::Runtime::start(service.clone()).ok() } else { None };
+        #[cfg(feature="native-test")]
+        let local_api = None;
+        #[cfg(feature="native-test")]
+        let test_window_state_path = path.with_extension("window.json");
+        #[cfg(feature="native-test")]
+        let rest = rest::RestInterface::with_token_file(path.with_extension("token.yml"));
+        #[cfg(not(feature="native-test"))]
+        let rest = rest::RestInterface::new();
+        app.manage(CoreState{service,local_api:Mutex::new(local_api),preference_sync,owned:Mutex::new(None),exiting:AtomicBool::new(false),
+            secrets,trusted:Mutex::new(None),secret_open:AtomicBool::new(false),exit_pending:AtomicBool::new(false),startup_error:Mutex::new(startup_error),rest,import_preview:Mutex::new(None),
             #[cfg(feature="native-test")]
             peer:Mutex::new(None),
             #[cfg(feature="native-test")]
@@ -1439,10 +1614,16 @@ pub fn run() {
         // 查询 API 开关默认开启：仅绑定 127.0.0.1:6329，占用时保持关闭并由 UI 显示手动启动入口。
         {
             let state = app.state::<CoreState>();
-            let _ = tauri::async_runtime::block_on(state.rest.start(state.service.clone()));
+            if state.startup_error.lock().is_ok_and(|error| error.is_none()) {
+                let _ = tauri::async_runtime::block_on(state.rest.start(state.service.clone()));
+            }
         }
         #[cfg(feature="native-test")]
         if std::env::var_os("CONFIGCENTER_NATIVE_SCENARIO").is_some(){app.add_capability(r#"{"identifier":"native-test-only","windows":["main"],"permissions":["allow-native-test-report"]}"#)?;}
+        #[cfg(feature="native-test")]
+        if std::env::var("CONFIGCENTER_NATIVE_SCENARIO").is_ok_and(|scenario| scenario.starts_with("desktop")) {
+            app.add_capability(r#"{"identifier":"native-desktop-only","windows":["main"],"permissions":["allow-native-desktop-probe"]}"#)?;
+        }
         #[cfg(feature="native-test")]
         if std::env::var("CONFIGCENTER_NATIVE_SCENARIO").as_deref()==Ok("isolation"){
             app.add_capability(r#"{"identifier":"native-isolation-collector","windows":["isolation-probe","secret-entry"],"permissions":["allow-native-isolation-report"]}"#)?;
@@ -1464,8 +1645,11 @@ pub fn run() {
             .on_menu_event(|app,event|match event.id.as_ref(){"tray-open"=>show_main(app),"tray-exit"=>request_exit_confirmation(app),_=>{}})
             .on_tray_icon_event(|tray,event|{if matches!(event,TrayIconEvent::Click{button:MouseButton::Left,button_state:MouseButtonState::Up,..}){show_main(tray.app_handle());}});
         if let Some(icon)=app.default_window_icon(){tray_builder=tray_builder.icon(icon.clone());}
-        app.manage(DesktopTray(tray_builder.build(app)?));
-        let window=WebviewWindowBuilder::new(app,"main",WebviewUrl::App("index.html".into())).devtools(true).visible(!silent).title("配置中心").inner_size(1366.,900.).min_inner_size(320.,480.).on_navigation(local_origin).on_new_window(|_,_|tauri::webview::NewWindowResponse::Deny)
+        let tray_available = match tray_builder.build(app) {
+            Ok(tray) => { app.manage(DesktopTray(tray)); true },
+            Err(_) => false,
+        };
+        let window=WebviewWindowBuilder::new(app,"main",WebviewUrl::App("index.html".into())).devtools(true).decorations(false).resizable(true).visible(false).title("配置中心").inner_size(1366.,900.).min_inner_size(320.,480.).on_navigation(local_origin).on_new_window(|_,_|tauri::webview::NewWindowResponse::Deny)
         .on_page_load(|window,payload|{
             #[cfg(feature="native-test")]
             if payload.event()==tauri::webview::PageLoadEvent::Finished {
@@ -1478,6 +1662,12 @@ pub fn run() {
             #[cfg(not(feature="native-test"))]
             let _=(window,payload);
         }).build()?;
+        disable_browser_menu(&window);
+        #[cfg(not(feature="native-test"))]
+        app.manage(window_state::WindowState::attach(&window, app.path().app_config_dir()?.join("window-state.json")));
+        #[cfg(feature="native-test")]
+        app.manage(window_state::WindowState::attach(&window, test_window_state_path));
+        if !silent || !tray_available { let _ = window.show(); }
         window.on_menu_event(|window,event|{
             if event.id().as_ref()=="open-devtools"&&window.label()=="main"{
                 if let Some(main)=window.get_webview_window("main"){main.open_devtools();}
@@ -1495,7 +1685,7 @@ pub fn run() {
             *app.state::<CoreState>().peer.lock().unwrap()=Some(peer);
         }
         Ok(())
-    }).build(tauri::generate_context!()).expect("ConfigCenter startup failed");
+    }).build(context).expect("config-center startup failed");
     app.run(|app, event| match event {
         tauri::RunEvent::WindowEvent {
             label,
@@ -1523,14 +1713,25 @@ pub fn run() {
                 tauri::async_runtime::spawn(async move {
                     let state = handle.state::<CoreState>();
                     match state.service.desktop_settings().await {
-                        Ok(settings) if settings.close_to_tray => {
+                        Ok(settings) if settings.close_to_tray && handle.try_state::<DesktopTray>().is_some()
+                            && !state.secret_open.load(Ordering::SeqCst) => {
                             if let Some(window) = handle.get_webview_window("main") {
+                                if let Some(window_state) = handle.try_state::<window_state::WindowState>() {
+                                    window_state.capture(&window);
+                                    window_state.flush();
+                                }
                                 let _ = window.hide();
                             }
                         }
                         _ => request_exit_confirmation(&handle),
                     }
                 });
+            }
+        }
+        tauri::RunEvent::WindowEvent { label, event, .. } if label == "main" && matches!(event,
+            tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(true)) => {
+            if let (Some(window), Some(state)) = (app.get_webview_window("main"), app.try_state::<window_state::WindowState>()) {
+                state.capture(&window);
             }
         }
         tauri::RunEvent::ExitRequested { api, .. } => {
@@ -1566,7 +1767,7 @@ mod autostart_tests {
     #[test]
     fn registry_reader_exposes_the_stored_command_when_present() {
         if let Some(command) = super::registered_autostart_command("配置中心") {
-            assert!(command.contains("configcenter.exe"), "unexpected registration: {command}");
+            assert!(command.contains("configcenter.exe") || command.contains("config-center.exe"), "unexpected registration: {command}");
         }
     }
 }

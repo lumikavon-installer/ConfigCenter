@@ -150,7 +150,7 @@ export function validateEvidence(root,final=false){
   }
   requireTrue(bundle.reports.length===reportNames.length,'Missing scenario report');
   const production=json(path.join(root,'production-build.json'));
-  requireTrue(sha(path.join(root,'production-build.json'))===bundle.production.sha256&&production.source===bundle.source&&production.flags==='--locked --release --bin configcenter'&&production.testControlScan===true&&production.outcome==='passed'&&path.resolve(production.executable)===path.join(project,'src-tauri/target/release/configcenter.exe')&&JSON.stringify(production.features)===JSON.stringify(['default','custom-protocol']),'Invalid default build');
+  requireTrue(sha(path.join(root,'production-build.json'))===bundle.production.sha256&&production.source===bundle.source&&production.flags==='--locked --release --bin config-center'&&production.testControlScan===true&&production.outcome==='passed'&&path.resolve(production.executable)===path.join(project,'src-tauri/target/release/config-center.exe')&&JSON.stringify(production.features)===JSON.stringify(['default','custom-protocol']),'Invalid default build');
   requireTrue(sha(production.executable)===production.sha256,'Production executable changed');
   for(const report of reports.filter(row=>row.origin==='native'&&row.data.runs)){
     requireTrue(report.data.build.executable===nativeBuild.executable,'Native executable mismatch');

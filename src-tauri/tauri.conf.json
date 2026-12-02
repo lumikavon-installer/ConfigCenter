@@ -1,9 +1,10 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "配置中心",
+  "productName": "config-center",
+  "mainBinaryName": "config-center",
   "version": "0.1.3",
   "identifier": "xyz.131494.configcenter",
-  "build": { "beforeDevCommand": "npm run dev", "beforeBuildCommand": "npm run build", "devUrl": "http://127.0.0.1:1420", "frontendDist": "../dist" },
+  "build": { "beforeDevCommand": "npm run dev", "beforeBuildCommand": "npm run build && npm run build:cli", "devUrl": "http://127.0.0.1:1420", "frontendDist": "../dist" },
   "app": {
     "windows": [],
     "security": {
@@ -11,5 +12,26 @@
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; worker-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
     }
   },
-  "bundle": { "active": true, "targets": ["nsis"], "icon": ["icons/icon.ico"] }
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "category": "DeveloperTool",
+    "shortDescription": "Local configuration management",
+    "icon": ["icons/icon.png", "icons/icon.icns", "icons/icon.ico"],
+    "linux": {
+      "deb": { "files": { "/usr/local/bin/config-center-cli": "target/cli-bundle/config-center-cli" } },
+      "rpm": { "files": { "/usr/local/bin/config-center-cli": "target/cli-bundle/config-center-cli" } },
+      "appimage": { "files": { "/usr/bin/config-center-cli": "target/cli-bundle/config-center-cli" } }
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "perMachine",
+        "installerHooks": "../scripts/installer-cli.nsh",
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": true,
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico"
+      }
+    }
+  }
 }

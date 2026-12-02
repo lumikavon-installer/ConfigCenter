@@ -9,10 +9,10 @@ Windows-first Tauri v2 desktop app (identifier `xyz.131494.configcenter`): React
 - Dev: `npm run dev` (Vite `127.0.0.1:1420 --strictPort`, matches `tauri.conf.json` devUrl). Never change host/port without updating `tauri.conf.json` + `lib.rs` origin checks.
 - Frontend build: `npm run build` (= `tsc --noEmit && vite build`). Type errors fail the build.
 - Desktop: `npm run tauri dev` / `npm run tauri build`. Toolchain: Node `24.12.0` + npm `11.7.0` (`engines`/`packageManager`), Rust `1.94.0-x86_64-pc-windows-msvc` (`rust-toolchain.toml`, MSVC + WebView2 required).
-- Rust builds/tests must use `--manifest-path src-tauri/Cargo.toml --locked` (every dep is `=`-pinned): `cargo build --locked --bin configcenter`, `cargo test --locked --lib --tests`.
+- Rust builds/tests must use `--manifest-path src-tauri/Cargo.toml --locked` (every dep is `=`-pinned): `cargo build --locked --bin config-center`, `cargo test --locked --lib --tests`. The Rust library remains `configcenter`; the console target is `config-center-cli`.
 - Frontend unit tests (exactly 7): `node --test --test-reporter=tap src/editor/save-state.test.mjs src/editor/validation-state.test.mjs`.
 - OS-vault tests (Windows only, ignored by default): `cargo test --locked --test windows_vault -- --ignored --test-threads=1`.
-- Gates (PowerShell, Windows + WebView2, slow): `scripts/verify-tests.ps1` first, then `scripts/verify-native.ps1 -Scenario <tracer|editor|conflict|outcomes|crash|secrets|secret-states|isolation>`, then `scripts/verify-production.ps1`. Native scenarios launch real GUI processes (~45s timeout each).
+- Gates (PowerShell, Windows + WebView2, slow): `scripts/verify-tests.ps1` first, then `scripts/verify-native.ps1 -Scenario <tracer|desktop|editor|conflict|outcomes|crash|secrets|secret-states|isolation>`, then `scripts/verify-production.ps1`. Native scenarios launch real GUI processes (~45s timeout each); `desktop` covers tabs, view persistence, window controls, tray close, single instance and window bounds restoration with isolated identifiers/data/token paths.
 
 ## Architecture
 
@@ -28,7 +28,7 @@ Windows-first Tauri v2 desktop app (identifier `xyz.131494.configcenter`): React
 - `libsqlite3-sys` must stay `=0.37.0` — `0.38.x` is outside sqlx `0.9.0`'s allowed range (`>=0.30.1, <0.38.0`). Do not bump Tauri/SQLx/SQLite pins independently; JS API (`2.11.1`) / CLI (`2.11.4`) / runtime (`2.11.5`) intentionally differ.
 - Monaco is local ESM (`monaco-editor@0.56.0` + `?worker` imports, multi-entry `index.html` + `secret-entry.html` in `vite.config.ts`). No CDN/AMD loader — offline production build must work.
 - Secret boundary: ordinary `ConfigView`/history carry only `$configcenter.secretRef`, never plaintext. Secret values flow only through the secret-entry window → `SecretRequestService` → OS vault; vault unavailable means fail closed. Never log config bodies, secrets, tokens, or passwords (`tracing` allowlist only). Never record canary values (`CC_NATIVE_CANARY_*` fails verification scans).
-- `tauri.conf.json` has `bundle.active: false` and a locked CSP (`connect-src 'self' ipc: http://ipc.localhost`, no `object-src`/`frame-src`). Do not loosen without a security reason.
+- `tauri.conf.json` has `bundle.active: true` and a locked CSP (`connect-src 'self' ipc: http://ipc.localhost`, no `object-src`/`frame-src`). Do not loosen without a security reason. `npm run bundle` stages the CLI and builds the per-machine NSIS installer; its hook installs the CLI in System32. Linux deb/rpm map it to `/usr/local/bin`.
 
 <!-- GSD:project-start source:PROJECT.md -->
 
@@ -164,21 +164,6 @@ See "Architecture" above (entrypoints, dual-window isolation, `CoreState`, SQLit
 
 No project skills found. Add skills to any of: `.claude/skills/`, `.agents/skills/`, `.cursor/skills/`, `.github/skills/`, or `.codex/skills/` with a `SKILL.md` index file.
 <!-- GSD:skills-end -->
-
-<!-- GSD:workflow-start source:GSD defaults -->
-
-## GSD Workflow Enforcement
-
-Before using Edit, Write, or other file-changing tools, start work through a GSD command so planning artifacts and execution context stay in sync.
-
-Use these entry points:
-
-- `$gsd-quick` for small fixes, doc updates, and ad-hoc tasks
-- `$gsd-debug` for investigation and bug fixing
-- `$gsd-execute-phase` for planned phase work
-
-Do not make direct repo edits outside a GSD workflow unless the user explicitly asks to bypass it.
-<!-- GSD:workflow-end -->
 
 <!-- GSD:profile-start -->
 

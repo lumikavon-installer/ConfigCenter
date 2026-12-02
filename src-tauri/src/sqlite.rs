@@ -93,6 +93,24 @@ pub struct SqliteRepository {
 pub(crate) struct StoredDesktopSettings {
     pub close_to_tray: bool,
     pub autostart_enabled: bool,
+    pub theme: String,
+}
+fn desktop_theme(value: String) -> Result<String, SafeError> {
+    matches!(value.as_str(), "system" | "light" | "dark")
+        .then_some(value)
+        .ok_or_else(|| SafeError::new("STORAGE_CORRUPT"))
+}
+fn portable_preferences(value: &serde_json::Value) -> Result<(String, bool), SafeError> {
+    let theme = value
+        .get("theme")
+        .and_then(serde_json::Value::as_str)
+        .filter(|theme| matches!(*theme, "system" | "light" | "dark"))
+        .ok_or_else(|| SafeError::new("SYNC_SETTINGS"))?;
+    let close_to_tray = value
+        .get("close_to_tray")
+        .and_then(serde_json::Value::as_bool)
+        .ok_or_else(|| SafeError::new("SYNC_SETTINGS"))?;
+    Ok((theme.into(), close_to_tray))
 }
 pub(crate) struct StoredKeyset {
     pub id: String,
@@ -690,12 +708,32 @@ impl SqliteRepository {
         workspaces: Vec<(String, String)>,
         items: Vec<(SaveRequest, bool)>,
     ) -> Result<(), SafeError> {
+        self.import_batch_checked(workspaces, items, None).await
+    }
+    pub(crate) async fn import_batch_checked(
+        &self,
+        workspaces: Vec<(String, String)>,
+        items: Vec<(SaveRequest, bool)>,
+        snapshot_guard: Option<(String, String, Vec<DeleteConfigRequest>)>,
+    ) -> Result<(), SafeError> {
         let mut tx = self
             .pool
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(db_error)?;
         let result = async {
+            if let Some((expected, _, deletions)) = &snapshot_guard {
+                let current = config_snapshot_on(&mut tx).await?;
+                if ai_config_sync::digest(&current).map_err(|_| SafeError::new("SYNC_FILE_TOO_LARGE"))? != *expected {
+                    return Err(SafeError::new("SYNC_LOCAL_CHANGED"));
+                }
+                for request in deletions {
+                    let deleted = sqlx::query("UPDATE configs SET deleted_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),deleted_name=name,name=char(31)||id WHERE id=? AND workspace_id=? AND current_revision_id=? AND deleted_at IS NULL")
+                        .bind(&request.config_id).bind(&request.workspace_id).bind(&request.expected_revision)
+                        .execute(&mut *tx).await.map_err(db_error)?;
+                    if deleted.rows_affected() != 1 { return Err(SafeError::new("SYNC_LOCAL_CHANGED")); }
+                }
+            }
             for (id, name) in &workspaces {
                 sqlx::query("INSERT INTO workspaces(id,name) VALUES(?,?)")
                     .bind(id)
@@ -813,6 +851,12 @@ impl SqliteRepository {
                     .await
                     .map_err(db_error)?;
             }
+            if let Some((_, desired, _)) = &snapshot_guard {
+                let applied = config_snapshot_on(&mut tx).await?;
+                if ai_config_sync::digest(&applied).map_err(|_| SafeError::new("SYNC_FILE_TOO_LARGE"))? != *desired {
+                    return Err(SafeError::new("SYNC_LOCAL_CHANGED"));
+                }
+            }
             Ok(())
         }
         .await;
@@ -832,6 +876,10 @@ impl SqliteRepository {
             .fetch_one(&self.pool)
             .await
             .map_err(db_error)
+    }
+    pub(crate) async fn config_snapshot(&self) -> Result<serde_json::Value, SafeError> {
+        let mut connection = self.pool.acquire().await.map_err(db_error)?;
+        config_snapshot_on(&mut connection).await
     }
     pub async fn find_save_receipt(
         &self,
@@ -867,26 +915,78 @@ impl SqliteRepository {
         inspect(&mut connection).await.map_err(db_error)
     }
     pub(crate) async fn desktop_settings(&self) -> Result<StoredDesktopSettings, SafeError> {
-        let row=sqlx::query("SELECT close_to_tray,autostart_enabled FROM desktop_settings WHERE singleton=1").fetch_one(&self.pool).await.map_err(db_error)?;
+        let row=sqlx::query("SELECT close_to_tray,autostart_enabled,theme FROM desktop_settings WHERE singleton=1").fetch_one(&self.pool).await.map_err(db_error)?;
         Ok(StoredDesktopSettings {
             close_to_tray: row.try_get::<i64, _>("close_to_tray").map_err(db_error)? != 0,
             autostart_enabled: row
                 .try_get::<i64, _>("autostart_enabled")
                 .map_err(db_error)?
                 != 0,
+            theme: desktop_theme(row.try_get("theme").map_err(db_error)?)?,
         })
+    }
+    pub(crate) async fn preference_export(&self) -> Result<serde_json::Value, SafeError> {
+        let stored = self.desktop_settings().await?;
+        Ok(serde_json::json!({
+            "theme": stored.theme,
+            "close_to_tray": stored.close_to_tray,
+        }))
+    }
+    pub(crate) async fn apply_preference_export(
+        &self,
+        value: &serde_json::Value,
+        expected_sha256: &str,
+    ) -> Result<(), SafeError> {
+        let (theme, close_to_tray) = portable_preferences(value)?;
+        let mut transaction = self.pool.begin().await.map_err(db_error)?;
+        // Compare and commit in the same write transaction as ordinary saves, so a
+        // concurrent settings change can never be silently overwritten.
+        let row = sqlx::query("SELECT close_to_tray,theme FROM desktop_settings WHERE singleton=1")
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(db_error)?;
+        let current = serde_json::json!({
+            "theme": desktop_theme(row.try_get("theme").map_err(db_error)?)?,
+            "close_to_tray": row.try_get::<i64, _>("close_to_tray").map_err(db_error)? != 0,
+        });
+        if ai_config_sync::digest(&current).map_err(|_| SafeError::new("STORAGE_CORRUPT"))?
+            != expected_sha256
+        {
+            return Err(SafeError::new("SYNC_LOCAL_CHANGED"));
+        }
+        sqlx::query("UPDATE desktop_settings SET theme=?,close_to_tray=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE singleton=1")
+            .bind(theme).bind(close_to_tray as i64)
+            .execute(&mut *transaction).await.map_err(db_error)?;
+        transaction.commit().await.map_err(db_error)?;
+        Ok(())
     }
     pub async fn update_desktop_settings(
         &self,
         close_to_tray: bool,
         autostart_enabled: bool,
+        theme: &str,
     ) -> Result<(), SafeError> {
-        sqlx::query("UPDATE desktop_settings SET close_to_tray=?,autostart_enabled=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE singleton=1").bind(close_to_tray as i64).bind(autostart_enabled as i64).execute(&self.pool).await.map_err(db_error)?;
+        sqlx::query("UPDATE desktop_settings SET close_to_tray=?,autostart_enabled=?,theme=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE singleton=1").bind(close_to_tray as i64).bind(autostart_enabled as i64).bind(theme).execute(&self.pool).await.map_err(db_error)?;
         Ok(())
     }
     pub async fn close(&self) {
         self.pool.close().await;
     }
+}
+async fn config_snapshot_on(connection: &mut sqlx::SqliteConnection) -> Result<serde_json::Value, SafeError> {
+    let rows = sqlx::query("SELECT w.name AS space,c.name,c.content_format AS format,r.body FROM configs c JOIN workspaces w ON w.id=c.workspace_id JOIN config_revisions r ON r.id=c.current_revision_id WHERE c.deleted_at IS NULL ORDER BY w.name COLLATE BINARY,c.name COLLATE BINARY")
+        .fetch_all(connection).await.map_err(db_error)?;
+    let mut configs = Vec::with_capacity(rows.len());
+    for row in rows {
+        let format: String = row.try_get("format").map_err(db_error)?;
+        let body: String = row.try_get("body").map_err(db_error)?;
+        // Secret-bearing configurations have no portable identity or ciphertext in this snapshot.
+        if format == "json" && !crate::secrets::references(&body)?.is_empty() { continue; }
+        configs.push(crate::config_sync::SyncConfig {
+            space: row.try_get("space").map_err(db_error)?, name: row.try_get("name").map_err(db_error)?, format, body,
+        });
+    }
+    crate::config_sync::Snapshot { version: 1, configs }.value()
 }
 fn view(row: &SqliteRow) -> Result<ConfigView, SafeError> {
     Ok(ConfigView {
@@ -948,6 +1048,25 @@ mod format_tests {
 mod import_tests {
     use super::*;
     use crate::application::ConfigService;
+
+    #[tokio::test]
+    async fn sync_rolls_back_when_an_empty_workspace_was_renamed_after_planning() {
+        let directory = std::env::temp_dir().join(format!("config-center-sync-space-{}", new_id().unwrap()));
+        let service = ConfigService::open(&directory.join("store.sqlite")).await.unwrap();
+        let space = service.create_workspace(CreateWorkspaceRequest { name: "s".into() }).await.unwrap();
+        let expected = ai_config_sync::digest(&service.config_snapshot().await.unwrap()).unwrap();
+        let desired = serde_json::json!({"version":1,"configs":[{"space":"s","name":"a","format":"json","body":"{}"}]});
+        let request = SaveRequest { workspace_id: space.id.clone(), config_id: new_id().unwrap(), name: "a".into(),
+            format: "json".into(), body: "{}".into(), expected_revision: None, correlation_id: new_id().unwrap() };
+        service.rename_workspace(RenameWorkspaceRequest { workspace_id: space.id.clone(), name: "t".into() }).await.unwrap();
+        let error = service.repository.import_batch_checked(Vec::new(), vec![(request, false)],
+            Some((expected, ai_config_sync::digest(&desired).unwrap(), Vec::new()))).await.unwrap_err();
+        assert_eq!(error.code, "SYNC_LOCAL_CHANGED");
+        assert!(service.list_configs(&space.id).await.unwrap().is_empty());
+        assert_eq!(service.get_workspace(&space.id).await.unwrap().unwrap().name, "t");
+        service.close().await;
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     fn request(space: &str, name: &str, revision: Option<&str>) -> SaveRequest {
         SaveRequest {
@@ -1097,6 +1216,10 @@ mod import_tests {
             .unwrap()
             .unwrap();
         assert!(stored.body.contains("secretRef"));
+        let snapshot = service.config_snapshot().await.unwrap();
+        assert_eq!(snapshot["configs"].as_array().unwrap().len(), 0);
+        service.apply_config_snapshot(snapshot.clone(), &ai_config_sync::digest(&snapshot).unwrap()).await.unwrap();
+        assert!(service.read_config_by_space_and_name(&space.id, "locked").await.unwrap().unwrap().body.contains("secretRef"));
         service.close().await;
         std::fs::remove_dir_all(directory).unwrap();
     }
@@ -1116,10 +1239,52 @@ mod desktop_tests {
         let defaults = service.desktop_settings().await.unwrap();
         assert!(defaults.close_to_tray);
         assert!(defaults.autostart_enabled);
-        service.update_desktop_settings(false, false).await.unwrap();
+        service.update_desktop_settings(false, false, "dark").await.unwrap();
         let stored = service.desktop_settings().await.unwrap();
         assert!(!stored.close_to_tray);
         assert!(!stored.autostart_enabled);
+        assert_eq!(stored.theme, "dark");
+        service.close().await;
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn portable_preferences_reject_stale_digests_and_preserve_local_settings() {
+        let directory =
+            std::env::temp_dir().join(format!("configcenter-preferences-{}", new_id().unwrap()));
+        let path = directory.join("store.sqlite");
+        let service = ConfigService::open(&path).await.unwrap();
+        let export = service.preference_export().await.unwrap();
+        let digest = ai_config_sync::digest(&export).unwrap();
+        let apply = |theme: &str, close_to_tray: bool| {
+            serde_json::json!({"theme": theme, "close_to_tray": close_to_tray})
+        };
+        assert_eq!(
+            service
+                .apply_preferences(apply("dark", false), &"0".repeat(64))
+                .await
+                .unwrap_err()
+                .code,
+            "SYNC_LOCAL_CHANGED"
+        );
+        assert_eq!(service.desktop_settings().await.unwrap().theme, "system");
+        service
+            .apply_preferences(apply("dark", false), &digest)
+            .await
+            .unwrap();
+        let stored = service.desktop_settings().await.unwrap();
+        assert!(!stored.close_to_tray);
+        assert!(stored.autostart_enabled);
+        assert_eq!(stored.theme, "dark");
+        assert_eq!(
+            service
+                .apply_preferences(apply("blue", true), &ai_config_sync::digest(&service.preference_export().await.unwrap()).unwrap())
+                .await
+                .unwrap_err()
+                .code,
+            "SYNC_SETTINGS"
+        );
+        assert_eq!(service.desktop_settings().await.unwrap().theme, "dark");
         service.close().await;
         std::fs::remove_dir_all(directory).unwrap();
     }

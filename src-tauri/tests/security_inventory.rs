@@ -35,7 +35,7 @@ fn canary_scanner_detects_each_encoding_and_accepts_clean_output() {
         &canary
     ));
 }
-const MAIN: [&str; 26] = [
+const MAIN: [&str; 27] = [
     "list_workspaces",
     "get_workspace",
     "create_workspace",
@@ -57,6 +57,7 @@ const MAIN: [&str; 26] = [
     "show_context_menu",
     "get_desktop_settings",
     "update_desktop_settings",
+    "sync_preferences",
     "get_access_token",
     "update_access_token",
     "export_configs",
@@ -130,6 +131,13 @@ fn production_manifest_handler_and_capabilities_have_exact_authority() {
             expected.extend([
                 "core:event:allow-listen".into(),
                 "core:event:allow-unlisten".into(),
+                // 自绘标题栏仅操作本窗口：最小化 / 最大化切换 / 关闭 / 查询最大化。
+                "core:window:allow-minimize".into(),
+                "core:window:allow-toggle-maximize".into(),
+                "core:window:allow-close".into(),
+                "core:window:allow-is-maximized".into(),
+                "core:window:allow-start-dragging".into(),
+                "core:window:allow-start-resize-dragging".into(),
             ]);
         }
         assert_eq!(permissions, expected);
